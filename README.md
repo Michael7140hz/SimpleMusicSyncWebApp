@@ -1,7 +1,7 @@
 # MusicSync (local web app)
 
 Web app created with Claude. Nothing fancy and needs some more work. A
-small Python server on your PC reads your music folder, streams songs to the
+small Python server on your PC reads your music folders, streams songs to the
 page, and copies/removes songs on your external drive. It only listens on
 `127.0.0.1`, so nothing else on your network can reach it.
 
@@ -28,6 +28,10 @@ A WMA file playing in the browser after being converted on the fly:
 The visualizer's two styles, bars and wave (click it to switch):
 
 ![Visualizer: bars and wave](docs/screenshots/visualizer.png)
+
+Two music folders listed (the finished Rock and Jazz subfolders of a bigger folder, leaving out one that still needs sorting):
+
+![Two music folders in the library bar, with the folder name at the start of the File column](docs/screenshots/music-folders.png)
 
 Player controls, with repeat on (lit, with a dot) and shuffle off:
 
@@ -64,7 +68,9 @@ the browser.
 
 ## Using it
 
-- **Music folder → Browse…** opens a folder picker. Click a column header to
+- **Music folders → Add folder…** opens a folder picker. Add as many
+  folders as you like (see [Several music folders](#several-music-folders));
+  the × on a folder takes it off the list. Click a column header to
   sort; type in the filter box to narrow the list. The *Type* column shows
   each file's format (MP3, FLAC, M4A, WMA…).
 - **Playing:** double-click a song or press Enter. Songs play one after
@@ -169,16 +175,71 @@ switching between windowed and full screen doesn't rebuild it, and it's kept
 when you leave Theater mode. The cover also shows in the player bar and in
 Windows' media overlay.
 
-A song counts as on the device when a file with the same path (relative to your
-music folder) and the same size is in the device folder. Only files in the
-device folder are ever deleted, and the app refuses a device folder that
-overlaps your music folder.
+## Several music folders
+
+You can list songs from more than one folder. That's handy when one big
+folder holds both your finished library and music that still needs sorting
+or tagging: add just the finished subfolders (say `D:\Music\Rock` and
+`D:\Music\Jazz`, leaving out `D:\Music\To sort`), and only those are
+listed and synced. Move a song into one of them once it's tidy and it turns
+up on the next rescan.
+
+- On the device, each song keeps its path **inside its own folder**:
+  `D:\Music\Rock\Band\Album\01.mp3` goes to `Band\Album\01.mp3`. If two
+  folders have a file at the same path, the later folder's file goes under
+  that folder's name (`Jazz\Band\Album\01.mp3`) so neither overwrites the
+  other.
+- With more than one folder, the *File* column starts with the folder's name
+  (`Rock › Band\Album\01.mp3`), and the filter matches it too.
+- A song moved from one listed folder to another keeps its Sync tick.
+- Removing a folder from the list doesn't touch any files, on your PC or on
+  the device: syncing only ever removes songs that are in the list and
+  unticked. To take a folder's songs off the device, untick them and sync
+  first. Ticks are remembered if you add the folder again.
+- A folder that can't be reached (a drive that's unplugged) stays in the
+  list, shown with a dashed outline; its songs are hidden until it's back.
+- A folder can't be inside another listed folder (its songs would be listed
+  twice), and none can overlap the device folder.
+
+## How songs are matched on the device
+
+A song counts as on the device when a file in the device folder is that song:
+
+1. **Same place:** a file with the same path (relative to its music folder;
+   see above for clashes) and the same size. Most songs match this way, instantly.
+2. **Anywhere else:** files left over from step 1 are compared with your songs
+   of exactly the same size using a quick **fingerprint** (the size plus 16 KB
+   from the start, middle and end of the file). So a song moved or renamed on
+   the device, by you or by a phone that files music its own way, still counts
+   as synced: it isn't copied again, and if you untick it, the copy that's
+   actually there is removed (every copy, if there's more than one).
+
+Only files that need it are fingerprinted, and fingerprints are remembered in
+the library index, so rescans don't read files again unless they've changed.
+Two different songs practically never share both size and fingerprint.
+
+In the *Status* column, a song found away from its usual path shows **On
+device** with a small asterisk; hover over it to see where it is. Song
+details in Theater mode say the same.
+
+Good to know:
+
+- If a song's tags are edited **on the device** (not in your music folder),
+  its bytes change, so it no longer matches and looks like a different file.
+  Edits made in your music folder are fine: the next sync copies the new
+  version.
+- A song from your library that turns up elsewhere on the device but isn't
+  ticked (say, a copy you put in a backup folder yourself) is ticked rather
+  than removed, and the activity history says so. This happens once per song
+  and device; untick it afterwards and it's removed.
+- Only files in the device folder are ever deleted, and the app refuses a
+  device folder that overlaps any of your music folders.
 
 ## Library index
 
 What’s stored: each file’s size, modified time and tags, plus whether you ticked it for the device. It lives in %AppData%\MusicSync\library-index.sqlite.
-On startup: your saved library appears straight away and is usable, including playback, while the folder is checked in the background.
-On rescan of the same folder: only new or changed files have their tags read, and files that are gone are dropped. The status bar sums it up, for example “12,345 songs (20 new, 3 changed, 5 removed)”. In my test, a rescan with no changes read zero tags, and one with a new and a changed file read just those two.
+On startup: your saved library appears straight away and is usable, including playback, while the folders are checked in the background.
+On rescan: only new or changed files have their tags read, and files that are gone are dropped. A song moved or renamed within or between your music folders is recognised (same size and the same title, artist, album and length), so it keeps its Sync tick. The status bar sums it up, for example “12,345 songs (20 new, 3 changed, 4 moved, 5 removed)”.
 Your ticks are saved as you make them. An unticked song still shows To remove after a restart, even if the drive wasn’t plugged in at the time.
 Songs you’ve never ticked or unticked start out ticked if they’re already on the device, as before.
 To rebuild the index from scratch (for example to re-read every song’s tags), quit MusicSync and delete library-index.sqlite. Your ticks are stored in it too, so they’ll be reset.

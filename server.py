@@ -251,6 +251,11 @@ TAG_FIELDS = ("title", "artist", "album", "genre", "year", "track", "duration", 
 DB_COLS = ("title", "artist", "album", "genre", "year", "track", "duration", "bitrate", "sample_rate")
 
 
+def libraries_key(folders) -> str:
+    """One key for a set of music folders (used to tell whether a saved spot belongs to them)."""
+    return "|".join(sorted(library_key(f) for f in folders))
+
+
 def library_key(folder: str) -> str:
     return os.path.normcase(os.path.abspath(folder)).rstrip("\\/")
 
@@ -283,6 +288,17 @@ class LibraryIndex:
             year INTEGER, track INTEGER, duration REAL, bitrate INTEGER, sample_rate INTEGER,
             selected INTEGER,              -- 1 keep on device, 0 don't, NULL not decided yet
             UNIQUE (library, relkey))""")
+        cols = {r[1] for r in db.execute("PRAGMA table_info(tracks)")}
+        if "qhash" not in cols:                          # added in a later version
+            db.execute("ALTER TABLE tracks ADD COLUMN qhash TEXT")
+        # Fingerprints of files on devices, so a device rescan doesn't read them again.
+        db.execute("""CREATE TABLE IF NOT EXISTS device_files (
+            device TEXT NOT NULL, relkey TEXT NOT NULL,
+            size INTEGER, mtime_ns INTEGER, qhash TEXT,
+            PRIMARY KEY (device, relkey))""")
+        # Songs already ticked once because they were found elsewhere on a device (so an untick sticks).
+        db.execute("""CREATE TABLE IF NOT EXISTS device_protected (
+            device TEXT NOT NULL, song_id INTEGER NOT NULL, PRIMARY KEY (device, song_id))""")
         db.execute("SELECT count(*) FROM tracks").fetchone()   # fails fast if the file is damaged
         db.commit()
         return db
@@ -291,26 +307,62 @@ class LibraryIndex:
         """relkey -> row dict for every indexed file of this library."""
         with self.lock:
             cur = self.db.execute(
-                "SELECT id, relkey, rel, size, mtime_ns, " + ", ".join(DB_COLS) + ", selected "
+                "SELECT id, relkey, rel, size, mtime_ns, " + ", ".join(DB_COLS) + ", selected, qhash "
                 "FROM tracks WHERE library = ?", (library,))
             rows = {}
             for r in cur:
                 row = {"id": r[0], "relkey": r[1], "rel": r[2], "size": r[3], "mtime_ns": r[4]}
                 row.update(zip(TAG_FIELDS, r[5:14]))
                 row["selected"] = None if r[14] is None else bool(r[14])
+                row["qhash"] = r[15]
                 rows[r[1]] = row
             return rows
 
-    def update(self, library: str, upserts: list[dict], removed_ids: list[int]) -> None:
+    def update(self, upserts: list[dict], removed_ids: list[int],
+               moves: list[tuple[int, dict]] = ()) -> None:
+        """Each upsert and move carries its music folder's key in "library"."""
         with self.lock, self.db:
+            # Songs moved or renamed (even into another chosen folder) keep their id, so their tick stays.
+            self.db.executemany(
+                "UPDATE tracks SET library = ?, relkey = ?, rel = ?, size = ?, mtime_ns = ? WHERE id = ?",
+                [(u["library"], u["relkey"], u["rel"], u["size"], u["mtime_ns"], song_id) for song_id, u in moves])
             self.db.executemany(
                 "INSERT INTO tracks (library, relkey, rel, size, mtime_ns, " + ", ".join(DB_COLS) + ") "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT (library, relkey) DO UPDATE SET rel = excluded.rel, size = excluded.size, "
-                "mtime_ns = excluded.mtime_ns, " + ", ".join(f"{c} = excluded.{c}" for c in DB_COLS),
-                [(library, u["relkey"], u["rel"], u["size"], u["mtime_ns"], *(u[f] for f in TAG_FIELDS))
+                "mtime_ns = excluded.mtime_ns, " + ", ".join(f"{c} = excluded.{c}" for c in DB_COLS) + ", "
+                "qhash = CASE WHEN tracks.size = excluded.size AND tracks.mtime_ns = excluded.mtime_ns "
+                "THEN tracks.qhash ELSE NULL END",       # a changed file needs a new fingerprint
+                [(u["library"], u["relkey"], u["rel"], u["size"], u["mtime_ns"], *(u[f] for f in TAG_FIELDS))
                  for u in upserts])
             self.db.executemany("DELETE FROM tracks WHERE id = ?", [(i,) for i in removed_ids])
+
+    def set_fingerprints(self, items: list[tuple[int, str]]) -> None:
+        if items:
+            with self.lock, self.db:
+                self.db.executemany("UPDATE tracks SET qhash = ? WHERE id = ?", [(h, i) for i, h in items])
+
+    def device_fingerprints(self, device: str) -> dict:
+        with self.lock:
+            return {r[0]: (r[1], r[2], r[3]) for r in self.db.execute(
+                "SELECT relkey, size, mtime_ns, qhash FROM device_files WHERE device = ?", (device,))}
+
+    def protected(self, device: str) -> set:
+        with self.lock:
+            return {r[0] for r in self.db.execute("SELECT song_id FROM device_protected WHERE device = ?", (device,))}
+
+    def add_protected(self, device: str, ids: list[int]) -> None:
+        if ids:
+            with self.lock, self.db:
+                self.db.executemany("INSERT OR IGNORE INTO device_protected (device, song_id) VALUES (?, ?)",
+                                    [(device, i) for i in ids])
+
+    def set_device_fingerprints(self, device: str, items: list[tuple[str, int, int, str]]) -> None:
+        if items:
+            with self.lock, self.db:
+                self.db.executemany(
+                    "INSERT OR REPLACE INTO device_files (device, relkey, size, mtime_ns, qhash) VALUES (?, ?, ?, ?, ?)",
+                    [(device, *it) for it in items])
 
     def set_selected(self, changes: list[tuple[int, bool]]) -> None:
         if not changes:
@@ -326,6 +378,24 @@ def _index_path() -> Path:
 
 
 INDEX = LibraryIndex(_index_path())
+
+FINGERPRINT_CHUNK = 16 * 1024
+
+
+def fingerprint(path: str, size: int):
+    """A quick fingerprint of a file: its size plus 16 KB from the start, middle and end.
+    Two different songs of exactly the same size practically never share it, and it reads
+    48 KB instead of the whole file. None if the file can't be read."""
+    h = hashlib.blake2b(digest_size=16)
+    h.update(int(size).to_bytes(8, "little"))
+    try:
+        with open(path, "rb") as f:
+            for offset in sorted({0, max(0, size // 2 - FINGERPRINT_CHUNK // 2), max(0, size - FINGERPRINT_CHUNK)}):
+                f.seek(offset)
+                h.update(f.read(FINGERPRINT_CHUNK))
+    except OSError:
+        return None
+    return h.hexdigest()
 
 
 # ---------------------------------------------------------------------------
@@ -474,7 +544,7 @@ def _trim_convert_cache() -> None:
 
 
 def public_track(t: dict) -> dict:
-    return {k: v for k, v in t.items() if k != "path"}
+    return {k: v for k, v in t.items() if k not in ("path", "qhash", "devrel", "root")}
 
 
 # ---------------------------------------------------------------------------
@@ -628,11 +698,19 @@ def album_art(t: dict, size: str) -> Path | None:
 # ---------------------------------------------------------------------------
 
 class Device:
-    """A folder on an external drive that mirrors the checked songs."""
+    """A folder on an external drive that mirrors the checked songs.
+
+    A song counts as on the device when a file there is the same song:
+      1. the same path and size as in your music folder (most files), or
+      2. anywhere else on the device, with the same size and fingerprint, so songs
+         moved or renamed on the device still count. Only files left over from
+         step 1 are fingerprinted, and only against songs of exactly their size."""
 
     def __init__(self, folder: str):
         self.folder = os.path.abspath(folder)
-        self.files: dict[str, int] = {}
+        self.key = os.path.normcase(self.folder)
+        self.files: dict[str, tuple[str, int, int]] = {}   # relkey -> (rel, size, mtime_ns)
+        self.matches: dict[int, list[str]] = {}            # song id -> device paths (rel) holding it
 
     def scan(self) -> None:
         files = {}
@@ -647,16 +725,79 @@ class Device:
                             pass
                         continue
                     try:
-                        files[norm_rel(os.path.relpath(full, self.folder))] = os.path.getsize(full)
+                        st = os.stat(full)
+                        rel = os.path.relpath(full, self.folder)
+                        files[norm_rel(rel)] = (rel, st.st_size, st.st_mtime_ns)
                     except OSError:
                         pass
         self.files = files
 
+    def match(self, tracks: list[dict]) -> int:
+        """Works out which device files hold which songs. Returns how many were found
+        somewhere other than their usual path (moved or renamed)."""
+        matches: dict[int, list[str]] = {}
+        claimed = set()
+        for t in tracks:                                  # 1. same path, same size
+            k = norm_rel(t["devrel"])
+            f = self.files.get(k)
+            if f and f[1] == t["size"]:
+                matches[t["id"]] = [f[0]]
+                claimed.add(k)
+
+        leftovers: dict[int, list[str]] = {}             # 2. the rest, grouped by size
+        for k, (rel, size, _mt) in self.files.items():
+            if k not in claimed and os.path.splitext(k)[1].lower() in EXTENSIONS:
+                leftovers.setdefault(size, []).append(k)
+        moved = 0
+        if leftovers:
+            by_size: dict[int, list[dict]] = {}
+            for t in tracks:
+                if t["size"] in leftovers:
+                    by_size.setdefault(t["size"], []).append(t)
+            known = INDEX.device_fingerprints(self.key) if by_size else {}
+            new_lib, new_dev = [], []
+            for size, keys in leftovers.items():
+                candidates = by_size.get(size)
+                if not candidates:
+                    continue
+                lib_by_hash: dict[str, list[dict]] = {}
+                for t in candidates:
+                    h = t.get("qhash")
+                    if not h:
+                        h = fingerprint(t["path"], t["size"])
+                        if h:
+                            t["qhash"] = h
+                            new_lib.append((t["id"], h))
+                    if h:
+                        lib_by_hash.setdefault(h, []).append(t)
+                for k in keys:
+                    rel, _size, mtime = self.files[k]
+                    cached = known.get(k)
+                    h = cached[2] if cached and cached[0] == size and cached[1] == mtime else None
+                    if not h:
+                        h = fingerprint(os.path.join(self.folder, rel), size)
+                        if h:
+                            new_dev.append((k, size, mtime, h))
+                    songs = lib_by_hash.get(h) if h else None
+                    if songs:
+                        # Prefer a song not already on the device (identical files in the library).
+                        t = next((x for x in songs if x["id"] not in matches), songs[0])
+                        matches.setdefault(t["id"], []).append(rel)
+                        moved += 1
+            INDEX.set_fingerprints(new_lib)
+            INDEX.set_device_fingerprints(self.key, new_dev)
+        self.matches = matches
+        return moved
+
     def has(self, t: dict) -> bool:
-        return self.files.get(norm_rel(t["rel"])) == t["size"]
+        return t["id"] in self.matches
+
+    def copies(self, t: dict) -> list[str]:
+        """Where the song is on the device (paths relative to the device folder)."""
+        return self.matches.get(t["id"], [])
 
     def dest(self, t: dict) -> str:
-        return os.path.join(self.folder, t["rel"])
+        return os.path.join(self.folder, t["devrel"])
 
     def remove_empty_dirs(self, d: str) -> None:
         root = os.path.normcase(self.folder)
@@ -707,7 +848,12 @@ class State:
     def __init__(self):
         self.lock = threading.RLock()
         self.settings = load_settings()
-        self.library: str | None = None
+        # Music folders. Older versions saved a single "library" folder.
+        saved = self.settings.get("libraries")
+        if not isinstance(saved, list):
+            saved = [self.settings["library"]] if self.settings.get("library") else []
+        self.libraries: list[str] = [str(f) for f in saved]
+        self.shown_key: str | None = None
         self.recursive = bool(self.settings.get("recursive", True))
         self.tracks: list[dict] = []
         self.by_id: dict[int, dict] = {}
@@ -717,7 +863,8 @@ class State:
         self.job: Job | None = None
 
     def save(self):
-        self.settings["library"] = self.library
+        self.settings["libraries"] = self.libraries
+        self.settings.pop("library", None)
         self.settings["recursive"] = self.recursive
         self.settings["device"] = self.saved_device
         save_settings(self.settings)
@@ -791,12 +938,48 @@ def walk_music(folder: str, recursive: bool, job: Job) -> list[tuple[str, int, i
     return found
 
 
+def folder_label(folder: str) -> str:
+    return os.path.basename(folder.rstrip("\\/")) or folder
+
+
 def make_track(folder: str, row: dict) -> dict:
     t = {k: row[k] for k in ("id", "rel", "size", *TAG_FIELDS)}
     t["path"] = os.path.join(folder, row["rel"])
+    t["devrel"] = row["rel"]                     # where it goes on the device (see publish_library)
+    t["folder"] = None
+    t["root"] = folder
     t["selected"] = row.get("selected")
     t["onDevice"] = False
+    t["deviceRel"] = None
+    t["qhash"] = row.get("qhash")
     return t
+
+
+def apply_device(device) -> int:
+    """Copies the device's matches onto the loaded songs. Call with S.lock held.
+
+    A song found away from its usual path that isn't ticked gets ticked, so a file put
+    there some other way is never deleted by surprise (the same rule as choosing a
+    device). That happens once per song and device, so if you then untick it, it's removed.
+    Returns how many were ticked that way."""
+    protect = []
+    already = INDEX.protected(device.key) if device else set()
+    for t in S.tracks:
+        copies = device.copies(t) if device else []
+        t["onDevice"] = bool(copies)
+        away = [c for c in copies if norm_rel(c) != norm_rel(t["devrel"])]
+        # Only worth showing when it's somewhere other than the usual path, or there's more than one.
+        t["deviceRel"] = copies if (len(copies) > 1 or away) else None
+        if away and len(away) == len(copies) and t["selected"] is False and t["id"] not in already:
+            t["selected"] = True
+            protect.append((t["id"], True))
+    INDEX.set_selected(protect)
+    if device:
+        INDEX.add_protected(device.key, [i for i, _ in protect])
+    if protect:
+        activity(f"Ticked {len(protect):,} song(s) found elsewhere on the device that weren't ticked, "
+                 "so they aren't removed. Untick them to remove them.", "warning")
+    return len(protect)
 
 
 def resolve_undecided() -> None:
@@ -811,30 +994,65 @@ def resolve_undecided() -> None:
     INDEX.set_selected(changes)
 
 
-def publish_library(folder: str, recursive: bool, rows) -> None:
-    """Makes `rows` the loaded library, keeping in-memory ticks made while scanning."""
+def publish_library(roots: list[str], recursive: bool, rows_by_root: list) -> None:
+    """Makes the songs of all music folders the loaded library, keeping ticks made meanwhile.
+    rows_by_root: [(folder, rows), ...] in the order the folders were chosen."""
     with S.lock:
-        same = S.library and library_key(S.library) == library_key(folder)
-        previous = S.by_id if same else {}
-        tracks = []
-        for row in sorted(rows, key=lambda r: r["rel"].lower()):
-            t = make_track(folder, row)
-            if t["id"] in previous:
-                t["selected"] = previous[t["id"]]["selected"]
-            if S.device:
-                t["onDevice"] = S.device.has(t)
+        device = S.device
+    tracks = []
+    for root, rows in rows_by_root:
+        for row in rows:
+            t = make_track(root, row)
+            if len(roots) > 1:
+                t["folder"] = folder_label(root)  # shown in the File column when there are several
             tracks.append(t)
-        S.library, S.recursive, S.tracks = folder, recursive, tracks
+    # On the device, each song keeps its path inside its own music folder. If two folders have a
+    # file at the same path, the later folder's songs get that folder's name in front, so neither
+    # overwrites the other.
+    taken = set()
+    for t in tracks:
+        k = norm_rel(t["devrel"])
+        if k in taken:
+            label, n = folder_label(t["root"]), 1
+            while True:                          # two folders with the same name: "Name (2)"
+                t["devrel"] = os.path.join(label if n == 1 else f"{label} ({n})", t["rel"])
+                k = norm_rel(t["devrel"])
+                if k not in taken:
+                    break
+                n += 1
+        taken.add(k)
+    tracks.sort(key=lambda t: t["rel"].lower())
+    moved = device.match(tracks) if device else 0        # may read files: done outside the lock
+    with S.lock:
+        previous = S.by_id
+        for t in tracks:
+            if t["id"] in previous:                      # ticks made while this was running
+                t["selected"] = previous[t["id"]]["selected"]
+        S.recursive, S.tracks = recursive, tracks
+        S.shown_key = libraries_key(roots)       # which folders' songs are in the list
         S.by_id = {t["id"]: t for t in tracks}
+        apply_device(S.device if S.device is device else None)
         resolve_undecided()
         S.tracks_version += 1
         S.save()
+    report_moved(device, moved)
 
 
-def scan_library(job: Job, folder: str, recursive: bool) -> None:
-    key = library_key(folder)
+def report_moved(device, moved: int) -> None:
+    """Mentions songs found away from their usual path, once (not on every rescan)."""
+    if device and moved and moved != getattr(device, "reported_moved", 0):
+        activity(f"Found {moved:,} song(s) elsewhere on {device.folder} (moved or renamed there); "
+                 "they count as on the device.")
+    if device:
+        device.reported_moved = moved
+
+
+def scan_library(job: Job, roots: list[str], recursive: bool) -> None:
     job.message = "Opening the library index…"
-    cached = INDEX.load(key)
+    with S.lock:
+        S.libraries = list(roots)            # including any that can't be reached right now
+    keys = {root: library_key(root) for root in roots}
+    cached = {root: INDEX.load(keys[root]) for root in roots}
 
     with S.lock:
         device = S.device
@@ -842,24 +1060,37 @@ def scan_library(job: Job, folder: str, recursive: bool) -> None:
         job.message = "Checking which songs are on the device…"
         device.scan()
 
-    # 1. Show the saved library straight away, so it's usable while the folder is checked.
-    with S.lock:
-        already_shown = S.library and library_key(S.library) == key and S.tracks
-    if cached and not already_shown:
-        publish_library(folder, recursive, cached.values())
+    # Folders that can't be reached (a drive unplugged) are skipped for now; their songs and
+    # ticks are kept in the index for when they're back.
+    available = [r for r in roots if os.path.isdir(r)]
+    for r in roots:
+        if r not in available:
+            activity(f"{r} can't be reached right now (drive unplugged?). Its songs are hidden until it's back.",
+                     "warning")
 
-    # 2. See what's actually in the folder now.
-    found = walk_music(folder, recursive, job)
-    seen, upserts = set(), []
-    for path, size, mtime_ns in found:
-        rel = os.path.relpath(path, folder)
-        relkey = norm_rel(rel)
-        seen.add(relkey)
-        c = cached.get(relkey)
-        if not c or c["size"] != size or c["mtime_ns"] != mtime_ns or c["rel"] != rel:
-            upserts.append({"path": path, "rel": rel, "relkey": relkey, "size": size, "mtime_ns": mtime_ns,
-                            "changed": c is not None})
-    removed = [c["id"] for k, c in cached.items() if k not in seen]
+    # 1. Show the saved library straight away, so it's usable while the folders are checked.
+    with S.lock:
+        already_shown = S.tracks and S.shown_key == libraries_key(available)
+    if any(cached[r] for r in available) and not already_shown:
+        publish_library(available, recursive, [(r, cached[r].values()) for r in available])
+
+    # 2. See what's actually in the folders now.
+    upserts, gone, total = [], {}, 0
+    for root in available:
+        found = walk_music(root, recursive, job)
+        total += len(found)
+        seen = set()
+        for path, size, mtime_ns in found:
+            rel = os.path.relpath(path, root)
+            relkey = norm_rel(rel)
+            seen.add(relkey)
+            c = cached[root].get(relkey)
+            if not c or c["size"] != size or c["mtime_ns"] != mtime_ns or c["rel"] != rel:
+                upserts.append({"path": path, "rel": rel, "relkey": relkey, "size": size, "mtime_ns": mtime_ns,
+                                "library": keys[root], "changed": c is not None})
+        for k, c in cached[root].items():
+            if k not in seen:
+                gone[c["id"]] = c
 
     # 3. Read tags only for new or changed files.
     job.total = len(upserts)
@@ -873,21 +1104,41 @@ def scan_library(job: Job, folder: str, recursive: bool) -> None:
             job.message = f"Reading tags of new or changed files… {i + 1:,} of {len(upserts):,}"
             last = time.monotonic()
 
-    # 4. Save the changes and load the updated library.
-    if upserts or removed or not cached:
-        INDEX.update(key, upserts, removed)
-        publish_library(folder, recursive, INDEX.load(key).values())
-    else:
-        with S.lock:
-            S.library, S.recursive = folder, recursive
-            S.save()
+    # 4. A new file with the same size and tags as one that's gone is the same song moved or
+    #    renamed (also between chosen folders): keep its id, so its Sync tick stays.
+    def signature(x):
+        return (x["size"], (x["title"] or "").lower(), (x["artist"] or "").lower(),
+                (x["album"] or "").lower(), round(float(x["duration"] or 0), 1))
+    gone_by_sig: dict = {}
+    for c in gone.values():
+        gone_by_sig.setdefault(signature(c), []).append(c)
+    moves = []
+    for u in upserts:
+        if not u["changed"] and gone_by_sig.get(signature(u)):
+            c = gone_by_sig[signature(u)].pop(0)
+            moves.append((c["id"], u))
+            del gone[c["id"]]
+    moved_ids = {id(u) for _, u in moves}
+    upserts = [u for u in upserts if id(u) not in moved_ids]
+    removed = list(gone)
+
+    # 5. Save the changes and load the updated library.
+    with S.lock:
+        shown_now = S.shown_key == libraries_key(available)
+    if upserts or removed or moves or not shown_now:
+        INDEX.update(upserts, removed, moves)
+        publish_library(available, recursive, [(r, INDEX.load(keys[r]).values()) for r in available])
+    with S.lock:
+        S.libraries, S.recursive = list(roots), recursive   # keep unreachable folders in the list
+        S.save()
 
     new = sum(1 for u in upserts if not u["changed"])
     changed = len(upserts) - new
     parts = [f"{new:,} new" if new else "", f"{changed:,} changed" if changed else "",
-             f"{len(removed):,} removed" if removed else ""]
+             f"{len(moves):,} moved" if moves else "", f"{len(removed):,} removed" if removed else ""]
     detail = ", ".join(p for p in parts if p) or "no changes"
-    job.message = f"{len(found):,} songs ({detail})."
+    where = f" in {len(available)} folders" if len(available) > 1 else ""
+    job.message = f"{total:,} songs{where} ({detail})."
 
 
 def run_sync(job: Job, device: Device, to_copy: list, to_remove: list) -> None:
@@ -897,19 +1148,24 @@ def run_sync(job: Job, device: Device, to_copy: list, to_remove: list) -> None:
     for t in to_remove:
         if job.cancel.is_set():
             raise Cancelled()
-        dest = device.dest(t)
+        # Remove the song wherever it actually is on the device (it may have been moved there).
+        rels = device.copies(t) or [t["devrel"]]
         try:
-            if os.path.exists(dest):
-                os.chmod(dest, stat.S_IWRITE)
-                os.remove(dest)
-            device.files.pop(norm_rel(t["rel"]), None)
+            for rel in rels:
+                dest = os.path.join(device.folder, rel)
+                if os.path.exists(dest):
+                    os.chmod(dest, stat.S_IWRITE)
+                    os.remove(dest)
+                device.files.pop(norm_rel(rel), None)
+                device.remove_empty_dirs(os.path.dirname(dest))
+            device.matches.pop(t["id"], None)
             t["onDevice"] = False
-            device.remove_empty_dirs(os.path.dirname(dest))
+            t["deviceRel"] = None
             job.events.append([t["id"], False])
-            job.message = f"Removed {os.path.basename(dest)}"
+            job.message = f"Removed {os.path.basename(rels[0])}"
         except OSError as e:
             job.errors.append(f"Remove {t['rel']}: {e.strerror or e}")
-            log.warning("Remove failed for %s: %r", dest, e)
+            log.warning("Remove failed for %s: %r", rels, e)
         job.done += 1
 
     for t in to_copy:
@@ -927,8 +1183,12 @@ def run_sync(job: Job, device: Device, to_copy: list, to_remove: list) -> None:
                         raise Cancelled()
                     out.write(chunk)
             os.replace(tmp, dest)
-            device.files[norm_rel(t["rel"])] = os.path.getsize(dest)
+            st = os.stat(dest)
+            device.files[norm_rel(t["devrel"])] = (t["devrel"], st.st_size, st.st_mtime_ns)
+            device.matches[t["id"]] = [t["devrel"]]
+            INDEX.add_protected(device.key, [t["id"]])   # put there by you: an untick always removes it
             t["onDevice"] = True
+            t["deviceRel"] = None
             job.events.append([t["id"], True])
         except Cancelled:
             _try_remove(tmp)
@@ -1056,7 +1316,8 @@ def index():
 def get_state():
     with S.lock:
         return jsonify({
-            "library": S.library or S.settings.get("library"),
+            "libraries": S.libraries,
+            "missingLibraries": [f for f in S.libraries if not os.path.isdir(f)],
             "recursive": S.recursive,
             "device": S.device.to_json() if S.device else None,
             "savedDevice": S.saved_device,
@@ -1076,21 +1337,41 @@ def get_tracks():
 
 @app.post("/api/library")
 def set_library():
+    """Sets the music folders (a list; "folder" is accepted for a single one) and rescans."""
     body = request.get_json(silent=True) or {}
-    folder = os.path.abspath(os.path.expanduser(str(body.get("folder", "")).strip()))
-    if not os.path.isdir(folder):
-        return error("That folder doesn't exist.")
+    raw = body.get("folders")
+    if raw is None:
+        raw = [body.get("folder", "")]
+    folders = []
+    for f in raw if isinstance(raw, list) else []:
+        f = str(f or "").strip()
+        if f:
+            f = os.path.abspath(os.path.expanduser(f))
+            if os.path.normcase(f) not in {os.path.normcase(x) for x in folders}:
+                folders.append(f)
+    with S.lock:
+        known = {os.path.normcase(x) for x in S.libraries}
+    for f in folders:
+        # Folders already in the list may be on a drive that's unplugged; new ones must exist.
+        if os.path.normcase(f) not in known and not os.path.isdir(f):
+            return error(f"{f} doesn't exist.")
+    for i, a in enumerate(folders):
+        for b in folders[i + 1:]:
+            if paths_overlap(a, b):
+                inner, outer = (a, b) if len(a) > len(b) else (b, a)
+                return error(f"{inner} is inside {outer}, which is already in the list, so its songs "
+                             "would be listed twice. Remove one of them first.")
     warning = None
     with S.lock:
-        if S.device and paths_overlap(folder, S.device.folder):
+        if S.device and any(paths_overlap(f, S.device.folder) for f in folders):
             S.device = None
             S.saved_device = None
-            warning = "The music folder overlapped the device folder, so the device was cleared. Choose it again."
+            warning = "A music folder overlapped the device folder, so the device was cleared. Choose it again."
     try:
-        S.start_job("scan", scan_library, folder, bool(body.get("recursive", True)))
+        S.start_job("scan", scan_library, folders, bool(body.get("recursive", True)))
     except RuntimeError as e:
         return error(str(e), 409)
-    return jsonify({"ok": True, "warning": warning})
+    return jsonify({"ok": True, "warning": warning, "folders": folders})
 
 
 def _device_response():
@@ -1099,6 +1380,7 @@ def _device_response():
             "device": S.device.to_json() if S.device else None,
             "savedDevice": S.saved_device,
             "onDevice": [t["id"] for t in S.tracks if t["onDevice"]],
+            "deviceRel": {t["id"]: t["deviceRel"] for t in S.tracks if t["deviceRel"]},
             "selected": [t["id"] for t in S.tracks if t["selected"]],
         })
 
@@ -1113,20 +1395,22 @@ def set_device():
     with S.lock:
         if S.job and S.job.running:
             return error("Wait for the current task to finish.", 409)
-        lib = S.library or S.settings.get("library")
-        if lib and paths_overlap(folder, lib):
-            return error("The device folder can't be the same as (or inside) your music folder, "
+        if any(paths_overlap(folder, lib) for lib in S.libraries):
+            return error("The device folder can't be the same as (or inside) one of your music folders, "
                          "otherwise unchecking a song would delete your original file.")
         if not device_available(folder):
             return error("That drive isn't connected.")
-        dev = Device(folder)
-        dev.scan()
+        tracks = list(S.tracks)
+    dev = Device(folder)
+    dev.scan()
+    moved = dev.match(tracks)                            # may read files: done outside the lock
+    with S.lock:
         S.device = dev
         S.saved_device = dev.folder
+        apply_device(dev)
         # Songs already on the chosen device get ticked, so nothing there is proposed for deletion.
         changes = []
         for t in S.tracks:
-            t["onDevice"] = dev.has(t)
             if t["onDevice"] and not t["selected"]:
                 t["selected"] = True
                 changes.append((t["id"], True))
@@ -1135,6 +1419,7 @@ def set_device():
         S.save()
         on = sum(1 for t in S.tracks if t["onDevice"])
         activity(f"Device set to {dev.folder}. {on:,} of your songs are already on it.")
+    report_moved(dev, moved)
     return _device_response()
 
 
@@ -1145,19 +1430,23 @@ def refresh_device():
     with S.lock:
         if S.job and S.job.running:
             return error("Wait for the current task to finish.", 409)
-        lib = S.library or S.settings.get("library")
         if S.device and not device_available(S.device.folder):
             activity(f"{S.device.folder} was disconnected. Your ticks are kept for when it's back.", "warning")
             S.device = None
         elif (not S.device and S.saved_device and device_available(S.saved_device)
-              and not (lib and paths_overlap(S.saved_device, lib))):
+              and not any(paths_overlap(S.saved_device, lib) for lib in S.libraries)):
             activity(f"{S.saved_device} reconnected.", "success")
             S.device = Device(S.saved_device)
-        if S.device:
-            S.device.scan()
-        for t in S.tracks:
-            t["onDevice"] = bool(S.device and S.device.has(t))
-        resolve_undecided()
+        device, tracks = S.device, list(S.tracks)
+    moved = 0
+    if device:
+        device.scan()
+        moved = device.match(tracks)                     # may read files: done outside the lock
+    with S.lock:
+        if S.device is device:
+            apply_device(device)
+            resolve_undecided()
+    report_moved(device, moved)
     return _device_response()
 
 
@@ -1201,9 +1490,9 @@ def get_playback():
     except Exception:
         return jsonify(None)
     with S.lock:
-        lib = S.library or S.settings.get("library")
-    if not lib or data.get("library") != library_key(lib):
-        return jsonify(None)          # saved for a different music folder
+        libs = list(S.libraries)
+    if not libs or data.get("library") != libraries_key(libs):
+        return jsonify(None)          # saved for different music folders
     return jsonify(data)
 
 
@@ -1215,10 +1504,10 @@ def save_playback():
         _try_remove(str(f))           # nothing to resume (stopped, or the list finished)
         return jsonify({"ok": True})
     with S.lock:
-        lib = S.library or S.settings.get("library")
+        libs = list(S.libraries)
     ids = lambda v: [int(i) for i in v if isinstance(i, int)][:50000] if isinstance(v, list) else []
     data = {
-        "library": library_key(lib) if lib else None,
+        "library": libraries_key(libs) if libs else None,
         "track": int(body["track"]),
         "position": max(0.0, float(body.get("position") or 0)),
         "order": ids(body.get("order")),
@@ -1444,14 +1733,13 @@ def restore_last_session():
     if not FFMPEG:
         activity("FFmpeg wasn't found, so WMA, AIFF and similar formats won't play. "
                  "See musicsync.log for why.", "warning")
-    lib = S.settings.get("library")
     dev = S.saved_device
     if dev and device_available(dev):
         S.device = Device(dev)
     elif dev:
         activity(f"{dev} isn't connected. Plug the drive in and it reconnects automatically.", "warning")
-    if lib and os.path.isdir(lib):
-        S.start_job("scan", scan_library, lib, S.recursive)
+    if S.libraries:
+        S.start_job("scan", scan_library, list(S.libraries), S.recursive)
 
 
 def show_message(text: str, ask: bool = False) -> bool:

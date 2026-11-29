@@ -118,6 +118,20 @@ button, input, select { font: inherit; color: inherit; }
 /* UI labels: Segoe light, lowercase */
 .bar-label { font-weight: 700; font-size: 12px; text-transform: uppercase; letter-spacing: .02em; min-width: 104px; }
 .path { flex: 1 1 280px; min-width: 200px; }
+/* Music folders: one chip per folder, × to take it off the list */
+.folders { flex: 0 1 auto; min-width: 120px; display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.folders-empty { color: var(--muted); padding: 5px 2px; }
+.folder-chip {
+  display: inline-flex; align-items: center; gap: 2px; max-width: 100%; min-width: 0;
+  border: 1px solid var(--line); border-radius: 3px; background: var(--surface, transparent); padding: 0 0 0 9px;
+}
+.folder-chip.missing { border-style: dashed; color: var(--muted); }
+.folder-chip .folder-path { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; padding: 4px 0; }
+.folder-chip .folder-path bdi { direction: ltr; unicode-bidi: isolate; }
+.folder-chip button.remove {
+  border: 0; background: none; min-width: 0; padding: 2px 8px; font-size: 16px; line-height: 1; color: var(--muted); box-shadow: none;
+}
+.folder-chip button.remove:hover, .folder-chip button.remove:focus-visible { color: var(--zune-magenta); }
 .filter { flex: 0 1 260px; margin-left: auto; }
 .device-info { flex: 1 1 0; min-width: 60px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .summary { font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--muted); }
@@ -193,6 +207,8 @@ button.icon svg { width: 18px; height: 18px; fill: currentColor; }
 .st-copy { color: var(--copy); }
 .st-on { color: var(--on); }
 .st-remove { color: var(--remove); font-weight: 700; }
+.moved { cursor: help; }
+.moved-mark { margin-left: 2px; color: var(--accent-text); font-weight: 700; }
 
 .empty {
   position: absolute; inset: 34px 0 0 0; display: grid; place-content: center; justify-items: center;

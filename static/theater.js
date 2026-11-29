@@ -312,8 +312,9 @@
       ["Length", fmtTime(t.duration)],
       ["Size", fmtSize(t.size)],
       ["Year / genre", [t.year || "", t.genre].filter(Boolean).join(" · ") || "–"],
-      ["Device", { on: "On device", copy: "To copy", remove: "To remove", none: state.device ? "Not on device" : "No device connected" }[statusOf(t)]],
-      ["File", t.rel],
+      ["Device", ({ on: "On device", copy: "To copy", remove: "To remove", none: state.device ? "Not on device" : "No device connected" }[statusOf(t)])
+        + (t.onDevice && t.deviceRel ? `. ${deviceWhere(t)}` : "")],
+      ["File", shownRel(t)],
     ];
     ui.details.innerHTML = rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(String(v))}</dd>`).join("");
   }

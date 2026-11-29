@@ -15,10 +15,10 @@
 <div class="app">
   <div class="energy-bar" aria-hidden="true"></div>
 
-  <section class="bar" id="libraryBar" aria-label="Music folder">
-    <label class="bar-label" for="libraryPath">Music folder</label>
-    <input id="libraryPath" class="path" readonly placeholder="No folder chosen">
-    <button id="browseLibrary">Browse…</button>
+  <section class="bar" id="libraryBar" aria-label="Music folders">
+    <span class="bar-label" id="libraryLabel">Music folders</span>
+    <ul id="libraryFolders" class="folders" aria-labelledby="libraryLabel"><li class="folders-empty">No folder chosen</li></ul>
+    <button id="browseLibrary" title="Add another folder of music to the list">Add folder…</button>
     <label class="check"><input type="checkbox" id="recursive" checked> Include subfolders</label>
     <button id="rescan">Rescan</button>
     <input id="filter" type="search" class="filter" placeholder="Filter by title, artist, album, genre" aria-label="Filter songs">

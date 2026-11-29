@@ -177,6 +177,14 @@ const STATUS = {
 };
 const byId = (id) => state.byId.get(id);
 
+/** "On the device as Other/Folder/song.mp3" when it was found away from its usual path. */
+function deviceWhere(t) {
+  if (!t.deviceRel || !t.deviceRel.length) return "";
+  return t.deviceRel.length === 1
+    ? `On the device as ${t.deviceRel[0]} (moved or renamed there)`
+    : `On the device ${t.deviceRel.length} times: ${t.deviceRel.join(", ")}`;
+}
+
 function statusOf(t) {
   if (!state.device) return "none";
   if (t.selected && t.onDevice) return "on";
@@ -186,6 +194,8 @@ function statusOf(t) {
 }
 
 const byStr = (f) => (t) => (f(t) || "").toLowerCase();
+/** The file's path, with its music folder's name in front when several folders are listed. */
+const shownRel = (t) => t.folder ? `${t.folder} › ${t.rel}` : t.rel;
 const fileType = (t) => (t.rel.match(/\.([^.\\/]+)$/) || [, ""])[1].toUpperCase();
 const COLS = [
   { key: "selected", label: "Sync", cls: "c-check", sort: (t) => (t.selected ? 0 : 1) },
@@ -200,7 +210,7 @@ const COLS = [
   { key: "bitrate", label: "Bitrate", num: true, text: (t) => (t.bitrate ? `${t.bitrate} kbps` : ""), sort: (t) => t.bitrate },
   { key: "type", label: "Type", text: (t) => fileType(t), sort: (t) => fileType(t) },
   { key: "size", label: "Size", num: true, text: (t) => fmtSize(t.size), sort: (t) => t.size },
-  { key: "rel", label: "File", text: (t) => t.rel, sort: byStr((t) => t.rel) },
+  { key: "rel", label: "File", text: shownRel, sort: byStr(shownRel) },
 ];
 
 // =====================================================================
@@ -219,7 +229,7 @@ function renderHead() {
 function applyView() {
   const q = state.filter.trim().toLowerCase();
   let v = q
-    ? state.tracks.filter((t) => [t.title, t.artist, t.album, t.genre, t.rel].some((s) => (s || "").toLowerCase().includes(q)))
+    ? state.tracks.filter((t) => [t.title, t.artist, t.album, t.genre, shownRel(t)].some((s) => (s || "").toLowerCase().includes(q)))
     : state.tracks.slice();
   const col = COLS.find((c) => c.key === state.sortKey);
   if (col) {
@@ -271,7 +281,10 @@ function render() {
       if (c.key === "selected") {
         html += `<div class="c-check"><input type="checkbox" class="chk" ${t.selected ? "checked" : ""} aria-label="Keep ${esc(t.title)} on the device"></div>`;
       } else if (c.key === "status") {
-        html += `<div class="st-${st}">${STATUS[st].label}</div>`;
+        // Found somewhere other than its usual path on the device (moved or renamed there)?
+        const away = t.onDevice && t.deviceRel && t.deviceRel.length;
+        const tip = away ? esc(deviceWhere(t)) : "";
+        html += `<div class="st-${st}${away ? " moved" : ""}"${tip ? ` title="${tip}"` : ""}>${STATUS[st].label}${away ? '<span class="moved-mark" aria-hidden="true">*</span>' : ""}</div>`;
       } else if (c.key === "title" && state.playErrors.has(t.id)) {
         const why = esc("Can't play: " + state.playErrors.get(t.id));
         const text = esc(c.text(t));
@@ -544,15 +557,65 @@ async function loadTracks() {
   updateSummary();
 }
 
-async function scanLibrary(folder) {
+// ---------------------------------------------------------------
+// Music folders: several can be listed (say, the finished subfolders of a
+// big folder, leaving out one where new downloads still need tagging).
+// ---------------------------------------------------------------
+state.folders = [];
+state.missingFolders = new Set();
+const folderName = (f) => f.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || f;
+
+function renderFolders() {
+  const ul = $("#libraryFolders");
+  ul.replaceChildren();
+  if (!state.folders.length) {
+    ul.innerHTML = `<li class="folders-empty">No folder chosen</li>`;
+  }
+  for (const f of state.folders) {
+    const li = document.createElement("li");
+    const missing = state.missingFolders.has(f.toLowerCase());
+    li.className = "folder-chip" + (missing ? " missing" : "");
+    li.title = missing ? `${f}\nCan't be reached right now (drive unplugged?).` : f;
+    li.innerHTML = `<span class="folder-path"><bdi>${esc(f)}</bdi></span>
+      <button class="remove" aria-label="Remove ${esc(f)} from the list" title="Remove from the list">×</button>`;
+    li.querySelector("button").addEventListener("click", () => removeFolder(f));
+    ul.append(li);
+  }
+  $("#browseLibrary").textContent = state.folders.length ? "Add folder…" : "Choose folder…";
+}
+
+async function scanLibrary(folders = state.folders) {
   try {
-    const res = await api.send("/api/library", { folder, recursive: $("#recursive").checked });
-    $("#libraryPath").value = folder;
+    const res = await api.send("/api/library", { folders, recursive: $("#recursive").checked });
+    state.folders = res.folders;
+    state.missingFolders.clear();
+    renderFolders();
     if (res.warning) { await message("Device cleared", res.warning); clearDeviceUi(); }
     await finishScan();
+    refreshFolderState();
   } catch (err) {
-    message("Couldn't open that folder", err.message);
+    message("Couldn't use that folder", err.message);
   }
+}
+
+async function refreshFolderState() {
+  try {
+    const s = await api.get("/api/state");
+    state.folders = s.libraries || [];
+    state.missingFolders = new Set((s.missingLibraries || []).map((f) => f.toLowerCase()));
+    renderFolders();
+  } catch { /* the list stays as it was */ }
+}
+
+async function removeFolder(folder) {
+  const ok = await message("Remove this folder from the list?",
+    `${folder}\n\nIts songs leave the list (the files themselves aren't touched). ` +
+    `Songs from it that are already on the device stay there: syncing never deletes songs it ` +
+    `no longer lists. To take them off the device, untick them and sync before removing the folder.` +
+    `\n\nIts ticks are remembered if you add it again.`,
+    { okLabel: "Remove", cancel: true });
+  if (!ok) return;
+  scanLibrary(state.folders.filter((f) => f !== folder));
 }
 
 async function finishScan() {
@@ -561,13 +624,14 @@ async function finishScan() {
 }
 
 $("#browseLibrary").addEventListener("click", async () => {
-  const folder = await pickFolder("Choose your music folder", $("#libraryPath").value, { mustExist: true });
-  if (folder) scanLibrary(folder);
+  const start = state.folders.length ? state.folders[state.folders.length - 1] : "";
+  const title = state.folders.length ? "Add a music folder" : "Choose your music folder";
+  const folder = await pickFolder(title, start, { mustExist: true });
+  if (folder) scanLibrary([...state.folders, folder]);
 });
 $("#emptyBrowse").addEventListener("click", () => $("#browseLibrary").click());
 $("#rescan").addEventListener("click", () => {
-  const folder = $("#libraryPath").value;
-  if (folder) scanLibrary(folder); else $("#browseLibrary").click();
+  if (state.folders.length) scanLibrary(); else $("#browseLibrary").click();
 });
 
 // =====================================================================
@@ -625,8 +689,10 @@ function applyDevice(res) {
   if ("savedDevice" in res) state.savedDevice = res.savedDevice;
   const on = new Set(res.onDevice);
   const ticked = res.selected ? new Set(res.selected) : null;
+  const where = res.deviceRel || {};
   for (const t of state.tracks) {
     t.onDevice = on.has(t.id);
+    t.deviceRel = where[t.id] || null;
     if (ticked) t.selected = ticked.has(t.id);
   }
   updateDeviceInfo();
@@ -756,7 +822,7 @@ async function runSync(copy, remove, { auto = false } = {}) {
   }
   let job;
   try {
-    job = await watchJob(([id, onDevice]) => { if (byId(id)) byId(id).onDevice = onDevice; });
+    job = await watchJob(([id, onDevice]) => { const t = byId(id); if (t) { t.onDevice = onDevice; t.deviceRel = null; } });
   } catch (err) {
     await message("Sync interrupted", err.connectionLost ? SERVER_DOWN_HELP : err.message);
     // Re-read the device so the list shows what actually happened.
@@ -1370,7 +1436,9 @@ function pickFolder(title, start, { mustExist }) {
     const s = await api.get("/api/state");
     state.canConvert = !!s.canConvert;
     $("#recursive").checked = s.recursive;
-    if (s.library) $("#libraryPath").value = s.library;
+    state.folders = s.libraries || [];
+    state.missingFolders = new Set((s.missingLibraries || []).map((f) => f.toLowerCase()));
+    renderFolders();
     state.device = s.device;
     state.savedDevice = s.savedDevice;
     updateDeviceInfo();
