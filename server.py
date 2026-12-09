@@ -1,4 +1,4 @@
-"""
+r"""
 MusicSync (local web app)
 
 Runs a small server on http://127.0.0.1:8765 that reads your music folder,
@@ -7,6 +7,12 @@ Only your own computer can reach it.
 
 By default it lives in the system tray (no window). Run with --console to get
 a console window instead.
+
+Where things are kept:
+  - the program and its web page: next to MusicSync.exe (e.g. Program Files), read-only;
+  - each Windows user's settings and library index: %AppData%\MusicSync;
+  - each user's caches (album art, converted songs) and logs: %LocalAppData%\MusicSync.
+So people sharing a PC each have their own folders, ticks, settings and history.
 """
 import base64
 import collections
@@ -39,10 +45,18 @@ if sys.stdout is None:          # started with pythonw.exe (tray mode)
 if sys.stderr is None:
     sys.stderr = open(os.devnull, "w")
 
+VERSION = "1.0.0"
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("MUSICSYNC_PORT", "8765"))
-APP_DIR = Path(__file__).resolve().parent
 IS_WIN = os.name == "nt"
+# Packaged as MusicSync.exe (PyInstaller)? Then the program files are in the install folder,
+# and the web page etc. in its _internal subfolder.
+FROZEN = bool(getattr(sys, "frozen", False))
+APP_DIR = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
+RES_DIR = Path(getattr(sys, "_MEIPASS", APP_DIR))
+# Per-user folders. Nothing is ever written to the program's own folder.
+DATA_DIR = Path(os.environ.get("APPDATA") or Path.home() / ".config") / "MusicSync"
+LOCAL_DIR = Path(os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA") or Path.home() / ".cache") / "MusicSync"
 
 EXTENSIONS = {".mp3", ".m4a", ".aac", ".wav", ".flac", ".ogg", ".opus", ".wma", ".aif", ".aiff",
               ".ape", ".wv", ".mpc", ".tta", ".dsf"}
@@ -55,16 +69,17 @@ AUDIO_TYPES = {
 }
 PARTIAL = ".musicsync-partial"
 
-app = Flask(__name__, static_folder=str(APP_DIR / "static"), static_url_path="/static")
+app = Flask(__name__, static_folder=str(RES_DIR / "static"), static_url_path="/static")
 
 # ---------------------------------------------------------------------------
-# Logging: everything important also goes to musicsync.log next to this file,
-# so problems can be traced after the fact.
+# Logging: everything important also goes to musicsync.log in
+# %LocalAppData%\MusicSync\logs, so problems can be traced after the fact.
 # ---------------------------------------------------------------------------
-LOG_FILE = APP_DIR / "musicsync.log"
+LOG_FILE = LOCAL_DIR / "logs" / "musicsync.log"
 log = logging.getLogger("musicsync")
 log.setLevel(logging.INFO)
 try:
+    LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
     _fh = logging.handlers.RotatingFileHandler(LOG_FILE, maxBytes=1_000_000, backupCount=2, encoding="utf-8")
     _fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
     log.addHandler(_fh)
@@ -119,8 +134,7 @@ def disable_quick_edit() -> None:
 # ---------------------------------------------------------------------------
 
 def _settings_file() -> Path:
-    base = os.environ.get("APPDATA") or str(Path.home() / ".config")
-    return Path(base) / "MusicSync" / "web-settings.json"
+    return DATA_DIR / "web-settings.json"
 
 
 def load_settings() -> dict:
@@ -373,8 +387,7 @@ class LibraryIndex:
 
 
 def _index_path() -> Path:
-    base = os.environ.get("APPDATA") or str(Path.home() / ".config")
-    return Path(base) / "MusicSync" / "library-index.sqlite"
+    return DATA_DIR / "library-index.sqlite"
 
 
 INDEX = LibraryIndex(_index_path())
@@ -414,9 +427,14 @@ FFMPEG_PROBLEM = ""
 
 
 def find_ffmpeg():
-    """FFmpeg from the bundled imageio-ffmpeg package, an ffmpeg.exe in the app folder, or PATH."""
+    """FFmpeg bundled with MusicSync.exe, from the imageio-ffmpeg package, an ffmpeg.exe in the
+    app folder, or on PATH."""
     global FFMPEG_PROBLEM
     problems = []
+    name = "ffmpeg.exe" if IS_WIN else "ffmpeg"
+    for bundled in (RES_DIR / name, RES_DIR / "ffmpeg" / name):
+        if FROZEN and bundled.is_file():
+            return str(bundled)
     try:
         import imageio_ffmpeg
         exe = imageio_ffmpeg.get_ffmpeg_exe()
@@ -442,8 +460,7 @@ FFMPEG = find_ffmpeg()
 
 
 def _convert_dir() -> Path:
-    base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA") or str(Path.home() / ".cache")
-    return Path(base) / "MusicSync" / "converted"
+    return LOCAL_DIR / "converted"
 
 
 CONVERT_DIR = _convert_dir()
@@ -1275,7 +1292,7 @@ def unexpected_error(e):
     if isinstance(e, HTTPException):
         return e
     log.error("Error handling %s %s:\n%s", request.method, request.path, traceback.format_exc())
-    return jsonify({"error": f"Unexpected error: {e}. Details are in musicsync.log."}), 500
+    return jsonify({"error": f"Unexpected error: {e}. Details are in the log ({LOG_FILE})."}), 500
 
 
 @app.get("/api/activity")
@@ -1298,9 +1315,14 @@ def post_activity():
     return jsonify({"ok": True})
 
 
+# Identifies whose MusicSync this is: on a shared PC, each signed-in user runs their own
+# copy (on its own port), with their own settings and library.
+OWNER = hashlib.sha256(os.path.normcase(str(DATA_DIR)).encode()).hexdigest()[:16]
+
+
 @app.get("/api/ping")
 def ping():
-    return jsonify({"ok": True})
+    return jsonify({"ok": True, "owner": OWNER, "version": VERSION})
 
 
 def error(msg: str, code: int = 400):
@@ -1309,7 +1331,7 @@ def error(msg: str, code: int = 400):
 
 @app.get("/")
 def index():
-    return send_from_directory(APP_DIR / "static", "index.html")
+    return send_from_directory(RES_DIR / "static", "index.html")
 
 
 @app.get("/api/state")
@@ -1732,7 +1754,7 @@ def restore_last_session():
     activity("MusicSync started.")
     if not FFMPEG:
         activity("FFmpeg wasn't found, so WMA, AIFF and similar formats won't play. "
-                 "See musicsync.log for why.", "warning")
+                 "The log says why (tray icon > Show log file).", "warning")
     dev = S.saved_device
     if dev and device_available(dev):
         S.device = Device(dev)
@@ -1758,25 +1780,80 @@ def show_message(text: str, ask: bool = False) -> bool:
     return True
 
 
-def already_running(url: str) -> bool:
+def running_copy(url: str):
+    """Who's answering at url: "mine" (this user's MusicSync), "other" (someone else's, or
+    another program), or None (nothing)."""
     try:
         with urllib.request.urlopen(url + "api/ping", timeout=1.5) as r:
-            return r.status == 200
+            info = json.loads(r.read().decode("utf-8") or "{}")
     except Exception:
-        return False
+        return None
+    if not isinstance(info, dict) or not info.get("ok"):
+        return "other"
+    return "mine" if info.get("owner", OWNER) == OWNER else "other"   # older versions: no owner
+
+
+def candidate_ports():
+    """The port this user had last time first (so the browser keeps its preferences), then
+    the usual one and the next few. Each signed-in user's copy needs a port of its own."""
+    ports = []
+    if "MUSICSYNC_PORT" not in os.environ:
+        last = load_settings().get("port")
+        if isinstance(last, int) and 1024 < last < 65536:
+            ports.append(last)
+    ports += [p for p in range(PORT, PORT + 10) if p not in ports]
+    return ports
+
+
+def hold_instance_mutex() -> None:
+    """Named mutex the installer checks, so it can ask to close MusicSync before updating it.
+    "Global\\" covers copies other signed-in users are running."""
+    if not IS_WIN:
+        return
+    try:
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        k32.CreateMutexW.restype = ctypes.c_void_p
+        globals()["_mutexes"] = [k32.CreateMutexW(None, False, n) for n in ("MusicSyncRunning", "Global\\MusicSyncRunning")]
+    except Exception:
+        pass
 
 
 def make_tray_image():
-    from PIL import Image, ImageDraw
-    size = 64
-    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    d.rounded_rectangle((2, 2, size - 3, size - 3), radius=14, fill=(13, 107, 99, 255))
-    white = (255, 255, 255, 255)
-    d.ellipse((14, 37, 32, 53), fill=white)                    # note head
-    d.rectangle((28, 12, 32, 46), fill=white)                  # stem
-    d.polygon([(32, 12), (48, 17), (48, 25), (32, 20)], fill=white)  # flag
-    return img
+    from musicsync_icon import draw_icon
+    return draw_icon(64)
+
+
+# "Start with Windows": a per-user entry in the registry's Run key, so each person chooses for themselves.
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+
+
+def autostart_supported() -> bool:
+    return IS_WIN and FROZEN
+
+
+def autostart_enabled() -> bool:
+    if not autostart_supported():
+        return False
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
+            value, _ = winreg.QueryValueEx(k, "MusicSync")
+        return bool(value)
+    except OSError:
+        return False
+
+
+def set_autostart(on: bool) -> None:
+    import winreg
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
+        if on:
+            winreg.SetValueEx(k, "MusicSync", 0, winreg.REG_SZ, f'"{sys.executable}" --no-browser')
+        else:
+            try:
+                winreg.DeleteValue(k, "MusicSync")
+            except FileNotFoundError:
+                pass
 
 
 def run_tray(server, url: str) -> None:
@@ -1805,15 +1882,21 @@ def run_tray(server, url: str) -> None:
             S.job.cancel.set()
         icon.stop()
 
-    icon = pystray.Icon(
-        "MusicSync", make_tray_image(), "MusicSync",
-        menu=pystray.Menu(
-            pystray.MenuItem("Open MusicSync", open_app, default=True),  # also on click / double-click
-            pystray.MenuItem("Show log file", open_log),
-            pystray.Menu.SEPARATOR,
-            pystray.MenuItem("Quit MusicSync", quit_app),
-        ),
-    )
+    def toggle_autostart(icon, item):
+        try:
+            set_autostart(not autostart_enabled())
+        except OSError as e:
+            show_message(f"Couldn't change whether MusicSync starts with Windows: {e}")
+
+    items = [
+        pystray.MenuItem("Open MusicSync", open_app, default=True),  # also on click / double-click
+        pystray.MenuItem("Show log file", open_log),
+    ]
+    if autostart_supported():
+        items.append(pystray.MenuItem("Start with Windows", toggle_autostart,
+                                      checked=lambda item: autostart_enabled()))
+    items += [pystray.Menu.SEPARATOR, pystray.MenuItem("Quit MusicSync", quit_app)]
+    icon = pystray.Icon("MusicSync", make_tray_image(), f"MusicSync {VERSION}", menu=pystray.Menu(*items))
 
     def setup(icon):
         icon.visible = True
@@ -1829,16 +1912,77 @@ def run_tray(server, url: str) -> None:
     icon.run(setup)        # blocks until Quit
 
 
-def main() -> None:
-    url = f"http://{HOST}:{PORT}/"
-    no_browser = "--no-browser" in sys.argv
-    console = "--console" in sys.argv
+def self_test() -> int:
+    """Checks a build has everything it needs (used by the installer build). Exit code 0 = fine."""
+    problems = []
+    if not (RES_DIR / "static" / "index.html").is_file():
+        problems.append(f"web page missing from {RES_DIR / 'static'}")
+    if not FFMPEG:
+        problems.append(f"FFmpeg missing: {FFMPEG_PROBLEM}")
+    else:
+        try:
+            out = subprocess.run([FFMPEG, "-hide_banner", "-version"], capture_output=True, text=True,
+                                 timeout=30, creationflags=NO_WINDOW)
+            if out.returncode != 0:
+                problems.append(f"FFmpeg didn't run: {out.stderr[:200]}")
+        except Exception as e:
+            problems.append(f"FFmpeg didn't run: {e}")
+    try:
+        import pystray  # noqa: F401  (picks the tray backend for this system)
+        make_tray_image()
+    except Exception as e:
+        problems.append(f"tray icon: {e}")
+    with app.test_client() as c:
+        for path in ("/", "/static/app.js", "/static/style.css", "/api/ping"):
+            if c.get(path).status_code != 200:
+                problems.append(f"{path} didn't load")
+    print(f"MusicSync {VERSION} self-test. Program files: {RES_DIR}. FFmpeg: {FFMPEG}")
+    for p in problems:
+        print("PROBLEM:", p)
+    print("OK" if not problems else "FAILED")
+    return 1 if problems else 0
 
-    # Started a second time? Just bring up the page of the copy that's running.
-    if already_running(url):
-        if not no_browser:
-            webbrowser.open(url)
+
+def main() -> None:
+    # Used by the installer: turn "Start with Windows" on or off for the user running it, then exit.
+    if "--set-autostart" in sys.argv:
+        i = sys.argv.index("--set-autostart")
+        on = i + 1 < len(sys.argv) and sys.argv[i + 1].lower() == "on"
+        if autostart_supported():
+            set_autostart(on)
         return
+    if "--self-test" in sys.argv:
+        sys.exit(self_test())
+    no_browser = "--no-browser" in sys.argv
+    # "MusicSync (console).exe" is the same program with a console window.
+    console = "--console" in sys.argv or "console" in Path(sys.executable).stem.lower() and FROZEN
+
+    # Started a second time? Just bring up the page of this user's copy that's running.
+    # Another user's copy on the same PC is left alone: this one gets a port of its own.
+    from werkzeug.serving import make_server
+    server, url, bind_error = None, None, None
+    for port in candidate_ports():
+        url = f"http://{HOST}:{port}/"
+        who = running_copy(url)
+        if who == "mine":
+            if not no_browser:
+                webbrowser.open(url)
+            return
+        if who == "other":
+            continue
+        try:
+            server = make_server(HOST, port, app, threaded=True)
+            break
+        except OSError as e:
+            bind_error = e
+    if server is None:
+        show_message(f"MusicSync couldn't start because ports {PORT} to {PORT + 9} are all in use "
+                     f"by other programs.\n\nDetails: {bind_error}")
+        return
+    if S.settings.get("port") != server.server_port:
+        S.settings["port"] = server.server_port
+        save_settings(S.settings)
+    hold_instance_mutex()
 
     tray = not console
     if tray:
@@ -1851,20 +1995,13 @@ def main() -> None:
 
     if not tray:
         disable_quick_edit()
-    log.info("MusicSync starting (Python %s, %s mode)", sys.version.split()[0], "tray" if tray else "console")
+    log.info("MusicSync %s starting at %s (Python %s, %s mode%s)", VERSION, url, sys.version.split()[0],
+             "tray" if tray else "console", ", installed" if FROZEN else "")
     if FFMPEG:
         log.info("FFmpeg for converting: %s", FFMPEG)
     else:
         log.warning("FFmpeg not found, so WMA, AIFF and similar won't play: %s", FFMPEG_PROBLEM)
     restore_last_session()
-
-    from werkzeug.serving import make_server
-    try:
-        server = make_server(HOST, PORT, app, threaded=True)
-    except OSError as e:
-        show_message(f"MusicSync couldn't start because port {PORT} is in use by another program.\n\n"
-                     f"Details: {e}")
-        return
 
     if not no_browser:
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()
@@ -1875,8 +2012,10 @@ def main() -> None:
             run_tray(server, url)
         except Exception:
             log.error("Tray icon failed:\n%s", traceback.format_exc())
+            console_hint = ("Start \"MusicSync (console)\" from the Start menu instead"
+                            if FROZEN else "Use start-console.bat instead")
             show_message("The tray icon couldn't be shown, so MusicSync has stopped. "
-                         "Use start-console.bat instead, and see musicsync.log for details.")
+                         f"{console_hint}, and see the log for details:\n{LOG_FILE}")
         server.shutdown()
         log.info("MusicSync stopped from the tray menu.")
     else:
@@ -1893,5 +2032,5 @@ if __name__ == "__main__":
         main()
     except Exception:
         log.error("MusicSync crashed:\n%s", traceback.format_exc())
-        show_message("MusicSync stopped because of an unexpected error. Details are in musicsync.log.")
+        show_message(f"MusicSync stopped because of an unexpected error. Details are in the log:\n{LOG_FILE}")
         raise

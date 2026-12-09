@@ -1,0 +1,88 @@
+# Building MusicSync.exe and its installer
+
+MusicSync is packaged with **PyInstaller** (a "one-folder" build: the program
+plus its own copy of Python, the packages and FFmpeg) and **Inno Setup** (which
+turns that folder into `MusicSync-Setup-<version>.exe`).
+
+| File | What it is |
+|---|---|
+| `prepare.py` | Makes the program icon (`build/musicsync.ico`, drawn by `musicsync_icon.py`, the same as the tray icon) and the exe's version details. |
+| `musicsync.spec` | The PyInstaller recipe. |
+| `MusicSync.iss` | The Inno Setup script for the installer. |
+| `build.bat` | Does all of the above on a Windows PC. |
+| `requirements-build.txt` | PyInstaller (only needed for building). |
+| `../.github/workflows/build-installer.yml` | Does the same at GitHub, on a Windows machine. |
+
+The version comes from `VERSION = "x.y.z"` at the top of `server.py`. That's
+the only place to change it.
+
+## Release a new version (GitHub builds it)
+
+1. Change `VERSION` in `server.py` (say to `1.1.0`) and commit.
+2. Tag that commit `v1.1.0` and push the tag. In GitHub Desktop: History >
+   right-click the commit > Create Tag, then Push. Or on the command line:
+
+       git tag v1.1.0
+       git push origin v1.1.0
+
+3. The **Build Windows installer** workflow (Actions tab) builds and checks the
+   program, builds the installer, and creates a **release** for the tag with
+   `MusicSync-Setup-1.1.0.exe` attached. It takes about 5 minutes. If the tag
+   doesn't match `VERSION`, it stops with a message saying so.
+
+To try a build without releasing it: Actions > Build Windows installer > Run
+workflow. The installer is then a download on that run's page.
+
+## Build it on your own PC
+
+You need Python 3.10 or newer (3.13 recommended), and
+[Inno Setup 6](https://jrsoftware.org/isdl.php) for the installer step. Then
+double-click `packaging\build.bat`. It:
+
+1. makes a build environment in `packaging\.venv-build` and installs the
+   packages and PyInstaller into it (internet needed the first time);
+2. makes the icon and version details;
+3. builds `packaging\dist\MusicSync\` with `MusicSync.exe` and
+   `MusicSync-console.exe`;
+4. checks the build: `MusicSync-console.exe --self-test` confirms the web page,
+   FFmpeg and the tray icon are all there;
+5. builds `packaging\Output\MusicSync-Setup-<version>.exe`.
+
+Without Inno Setup it stops after step 4. The `dist\MusicSync` folder works on
+its own too: copy it anywhere and run `MusicSync.exe`.
+
+## What the installer does
+
+- Installs to `C:\Program Files\MusicSync`, so it asks for administrator
+  approval. Only program files go there; MusicSync never writes to it.
+- Adds **MusicSync** and **MusicSync (console)** to the Start menu for all
+  users, plus an optional desktop shortcut.
+- Offers **Start MusicSync when I sign in to Windows** for the person
+  installing it. It's a per-user setting (in the registry's
+  `HKCU\...\CurrentVersion\Run`), which anyone can change from the tray icon's
+  menu.
+- If MusicSync is running (for any signed-in user), it asks for it to be
+  closed before updating or uninstalling.
+- Updating replaces the program files and keeps everyone's settings.
+- Uninstalling removes the program files and the uninstalling user's
+  "Start with Windows" entry. Users' settings, library indexes, caches and logs
+  are left in their profiles (see "Where things are kept" in the main README).
+
+## Program switches
+
+| Switch | What it does |
+|---|---|
+| `--console` | Runs with a console window (what `MusicSync-console.exe` does). |
+| `--no-browser` | Starts without opening the browser (used when starting with Windows). |
+| `--self-test` | Checks the build has what it needs, prints the result and exits (0 = fine). |
+| `--set-autostart on` / `off` | Turns "Start with Windows" on or off for the current user and exits (used by the installer). |
+
+## Code signing (optional)
+
+The installer isn't signed, so Windows SmartScreen warns about it ("Windows
+protected your PC" > More info > Run anyway) until it has been downloaded by
+enough people. Signing removes the warning. Microsoft's own cloud signing
+service is the cheapest route, at a few dollars a month. A traditional code-signing
+certificate also works. Either way, the workflow needs two signing steps: one
+after "Build MusicSync.exe" (for `MusicSync.exe` and `MusicSync-console.exe`)
+and one after "Build the installer" (for the setup file).

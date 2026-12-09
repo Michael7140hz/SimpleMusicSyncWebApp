@@ -8,3 +8,9 @@ musicsync.log
 musicsync.log.*
 musicsync.crash.log
 converter-install.log
+
+# Build output (packaging/build.bat and the GitHub workflow)
+packaging/.venv-build/
+packaging/build/
+packaging/dist/
+packaging/Output/

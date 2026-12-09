@@ -4,3 +4,4 @@
 # Package files are binary.
 *.whl binary
 *.png binary
+*.ico binary

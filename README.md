@@ -39,7 +39,31 @@ Player controls, with repeat on (lit, with a dot) and shuffle off:
 
 The screenshots use a made-up demo library with generated cover art.
 
-## Start it
+## Install it
+
+Download **MusicSync-Setup-x.y.z.exe** from the repo's
+[Releases](../../releases) page and run it. It installs MusicSync to
+`C:\Program Files\MusicSync` with everything it needs built in (Python, the
+packages and FFmpeg), so there's nothing else to set up and no internet needed.
+
+- MusicSync is added to the Start menu for everyone on the PC; tick the box
+  for a desktop shortcut too if you'd like one.
+- At the end, you can choose **Start MusicSync when I sign in to Windows**.
+  Anyone can change this later for themselves: right-click the tray icon >
+  **Start with Windows**.
+- Each Windows user has their own music folders, ticks, settings, history and
+  logs (see [Where things are kept](#where-things-are-kept)). If two people are
+  signed in at once, each gets their own copy of MusicSync.
+- To update, run the newer installer; your settings are kept. To remove it, use
+  Settings > Apps > Installed apps > MusicSync > Uninstall. Your settings and
+  library index stay in case you install it again; delete the folders listed
+  under [Where things are kept](#where-things-are-kept) to remove them too.
+- Windows may show "Windows protected your PC" the first time, because the
+  installer isn't digitally signed. Click **More info > Run anyway**.
+
+How the installer is built is in [packaging/README.md](packaging/README.md).
+
+## Run it from source instead
 
 1. Install **Python 3.10 or newer** from https://www.python.org/downloads/
    (the Python Install Manager or the classic installer both work).
@@ -55,6 +79,7 @@ The screenshots use a made-up demo library with generated cover art.
      the taskbar.
 
 Prefer a console window? Use **start-console.bat** instead (Ctrl+C stops it).
+When installed, the Start menu has **MusicSync (console)** for the same thing.
 
 Manual start on any OS:
 
@@ -299,11 +324,11 @@ Windows build. If it can't be installed (e.g. ARM64 or 32-bit Windows while
 offline), MusicSync still runs, and unsupported formats show the warning
 marker instead. Running **get-packages.bat** on a PC with internet adds the
 right build for that PC. You can also put an `ffmpeg.exe` in the app folder,
-or have FFmpeg on your PATH.
+or have FFmpeg on your PATH. (The installed version has FFmpeg built in.)
 
 `start.bat` installs the converter from the `wheels` folder, or downloads it if
 it isn't there and the PC is online, and keeps trying on each start until it
-succeeds. If `musicsync.log` says FFmpeg wasn't found, the reason is on the same
+succeeds. If the log says FFmpeg wasn't found, the reason is on the same
 line, and `converter-install.log` in the app folder shows what the install did.
 
 Note for the GitHub repo: the FFmpeg package
@@ -340,14 +365,15 @@ Then copy the whole folder to the offline PC and run `start.bat`. Delete the
 
 ## If a sync says the server isn't answering
 
-- Check the MusicSync tray icon is still there. If it's gone, run `start.bat`
-  again.
+- Check the MusicSync tray icon is still there. If it's gone, start MusicSync
+  again from the Start menu (or `start.bat`).
 - Security software can block or stop programs that delete files from USB
-  drives. Check whether it flagged `pythonw.exe` (or `python.exe` when using
-  start-console.bat), and allow it if so.
-- `musicsync.log` (and `musicsync.crash.log`, if Python crashed) in the app
-  folder record what happened, including the exact error for any file that
-  couldn't be copied or removed.
+  drives. Check whether it flagged `MusicSync.exe` (or `pythonw.exe` /
+  `python.exe` when running from source), and allow it if so.
+- `musicsync.log` (and `musicsync.crash.log`, if it crashed) in
+  `%LocalAppData%\MusicSync\logs` record what happened, including the exact
+  error for any file that couldn't be copied or removed. Tray icon > **Show log
+  file** opens it.
 
 ## Notes
 
@@ -356,12 +382,21 @@ Then copy the whole folder to the offline PC and run `start.bat`. Delete the
 - Phones that connect as "media devices" (MTP) have no drive letter, so they
   can't be chosen.
 - Very large libraries are fine: only the rows on screen are drawn.
-- Settings are saved in `%AppData%\MusicSync\web-settings.json`; play mode,
-  volume and light/dark choice are remembered by the browser.
-- Files MusicSync keeps: settings, the library index and where you left off
-  (`playback.json`) in `%AppData%\MusicSync\`, converted copies for playback in
-  `%LocalAppData%\MusicSync\converted\`, album art in
-  `%LocalAppData%\MusicSync\art\` (safe to delete; it's rebuilt as needed),
-  and `musicsync.log` in the app folder (tray icon > Show log file).
-- Auto-sync, Theater mode's up-next panel and the light/dark choice are
-  remembered by the browser.
+- Auto-sync, play mode, volume, Theater mode's up-next panel and the
+  light/dark choice are remembered by the browser.
+
+## Where things are kept
+
+MusicSync never writes to its own folder (`C:\Program Files\MusicSync` when
+installed). Everything else is per Windows user, so people sharing a PC don't
+see each other's folders, ticks, settings or history:
+
+| What | Where |
+|---|---|
+| Settings (`web-settings.json`), the library index (`library-index.sqlite`) and where you left off (`playback.json`) | `%AppData%\MusicSync\` |
+| Converted copies for playback (up to 2 GB) and album art; safe to delete, rebuilt as needed | `%LocalAppData%\MusicSync\converted\` and `\art\` |
+| Logs: `musicsync.log`, `musicsync.crash.log` (tray icon > Show log file) | `%LocalAppData%\MusicSync\logs\` |
+
+Caches and logs are in *Local* AppData because they're specific to the PC and
+can be large; settings are in the usual (Roaming) AppData. Both are inside
+each user's own profile.

@@ -53,11 +53,11 @@ async function serverAlive() {
 const SERVER_DOWN_HELP =
   "The MusicSync server isn't answering.\n\n" +
   "Look for the MusicSync icon in the system tray, next to the clock " +
-  "(it may be under the ^ arrow). If it's gone, run start.bat again.\n\n" +
-  "If this keeps happening, send me the musicsync.log file from the app folder " +
-  "(tray icon > Show log file).\n\n" +
+  "(it may be under the ^ arrow). If it's gone, start MusicSync again from the Start menu " +
+  "(or with start.bat, if you run it from its folder).\n\n" +
+  "If this keeps happening, the log file may say why (tray icon > Show log file).\n\n" +
   "Security software can also block or stop programs that delete files on USB drives. " +
-  "If you use any, check whether it reported MusicSync or pythonw.exe.";
+  "If you use any, check whether it reported MusicSync.exe (or pythonw.exe).";
 
 // =====================================================================
 // Status bar: progress while something runs, otherwise the latest activity.
@@ -1455,6 +1455,6 @@ function pickFolder(title, start, { mustExist }) {
       if (state.device) scheduleAutoSync(2500);
     }
   } catch (err) {
-    setStatus("Can't reach the MusicSync server. Run start.bat to start it again.");
+    setStatus("Can't reach MusicSync. Start it again from the Start menu (or start.bat).");
   }
 })();

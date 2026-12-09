@@ -1,0 +1,2 @@
+# Extra packages needed to build MusicSync.exe and its installer (not needed to run MusicSync).
+pyinstaller>=6.10
