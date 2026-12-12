@@ -167,6 +167,9 @@ const state = {
   device: null,             // connected device { folder, space }
   savedDevice: null,        // remembered device folder, even when unplugged
   busy: false,
+  viewMode: loadPref("musicsync.view", "library") === "device" ? "device" : "library",
+  others: [],               // device files that aren't in the music folders (negative ids)
+  othersById: new Map(),
 };
 
 const STATUS = {
@@ -174,8 +177,9 @@ const STATUS = {
   copy: { label: "To copy", rank: 2 },
   on: { label: "On device", rank: 1 },
   remove: { label: "To remove", rank: 3 },
+  other: { label: "Not in library", rank: 4 },
 };
-const byId = (id) => state.byId.get(id);
+const byId = (id) => state.byId.get(id) || state.othersById.get(id);
 
 /** "On the device as Other/Folder/song.mp3" when it was found away from its usual path. */
 function deviceWhere(t) {
@@ -186,6 +190,7 @@ function deviceWhere(t) {
 }
 
 function statusOf(t) {
+  if (t.other) return "other";
   if (!state.device) return "none";
   if (t.selected && t.onDevice) return "on";
   if (t.selected) return "copy";
@@ -228,9 +233,13 @@ function renderHead() {
 
 function applyView() {
   const q = state.filter.trim().toLowerCase();
+  // "On device": the songs on the device, plus device files that aren't in the music folders.
+  const base = state.viewMode === "device"
+    ? (state.device ? state.tracks.filter((t) => t.onDevice).concat(state.others) : [])
+    : state.tracks;
   let v = q
-    ? state.tracks.filter((t) => [t.title, t.artist, t.album, t.genre, shownRel(t)].some((s) => (s || "").toLowerCase().includes(q)))
-    : state.tracks.slice();
+    ? base.filter((t) => [t.title, t.artist, t.album, t.genre, shownRel(t)].some((s) => (s || "").toLowerCase().includes(q)))
+    : base.slice();
   const col = COLS.find((c) => c.key === state.sortKey);
   if (col) {
     const dir = state.sortDir;
@@ -238,8 +247,66 @@ function applyView() {
   }
   state.view = v;
   gridBody.style.height = `${v.length * ROW}px`;
-  $("#empty").hidden = state.tracks.length > 0 || state.busy;
+  updateEmpty();
   render();
+}
+
+function updateEmpty() {
+  const deviceView = state.viewMode === "device";
+  const empty = deviceView ? state.view.length === 0 && !state.filter.trim() : state.tracks.length === 0;
+  $("#empty").hidden = !empty || state.busy;
+  $("#emptyText").textContent = !deviceView ? "Choose your music folder to see your songs."
+    : !state.device ? "No device connected. Choose one above to see what's on it."
+    : "There's no music on the device yet. Tick songs in Library and sync them.";
+  $("#emptyBrowse").hidden = deviceView;
+}
+
+// ---------------------------------------------------------------
+// Library / On device switch
+// ---------------------------------------------------------------
+async function loadOthers() {
+  if (!state.device) { state.others = []; state.othersById = new Map(); return; }
+  try {
+    const { tracks } = await api.get("/api/device/others");
+    for (const t of tracks) t.other = true;
+    state.others = tracks;
+    state.othersById = new Map(tracks.map((t) => [t.id, t]));
+  } catch { /* keep the last list */ }
+}
+
+function labelViewSwitch() {
+  const lib = state.viewMode === "library";
+  $("#viewLibrary").setAttribute("aria-pressed", String(lib));
+  $("#viewDevice").setAttribute("aria-pressed", String(!lib));
+  const n = state.device ? state.tracks.filter((t) => t.onDevice).length + state.others.length : 0;
+  $("#viewDevice").textContent = state.device ? `On device (${n.toLocaleString()})` : "On device";
+  document.body.classList.toggle("device-view", !lib);
+}
+
+async function setViewMode(mode) {
+  if (mode === state.viewMode) return;
+  state.viewMode = mode;
+  savePref("musicsync.view", mode);
+  if (mode === "device") await loadOthers();
+  labelViewSwitch();
+  grid.scrollTop = 0;
+  applyView();
+}
+$("#viewLibrary").addEventListener("click", () => setViewMode("library"));
+$("#viewDevice").addEventListener("click", () => setViewMode("device"));
+
+/** After the device or what's on it changes: refresh the "On device" list and count. */
+let deviceViewQueued = false, othersStale = false;
+function deviceChanged({ reloadOthers = false } = {}) {
+  if (reloadOthers) othersStale = true;          // kept even when a refresh is already queued
+  if (deviceViewQueued) return;
+  deviceViewQueued = true;
+  requestAnimationFrame(async () => {
+    deviceViewQueued = false;
+    if (othersStale) { othersStale = false; await loadOthers(); }
+    labelViewSwitch();
+    if (state.viewMode === "device") applyView();
+  });
 }
 
 let renderQueued = false;
@@ -279,10 +346,12 @@ function render() {
     html += `<div class="${cls.join(" ")}" data-id="${t.id}" style="top:${i * ROW}px">`;
     for (const c of COLS) {
       if (c.key === "selected") {
-        html += `<div class="c-check"><input type="checkbox" class="chk" ${t.selected ? "checked" : ""} aria-label="Keep ${esc(t.title)} on the device"></div>`;
+        html += t.other
+          ? `<div class="c-check"><input type="checkbox" class="chk" disabled title="Not in your music folders, so MusicSync leaves it alone" aria-label="${esc(t.title)} isn't in your music folders"></div>`
+          : `<div class="c-check"><input type="checkbox" class="chk" ${t.selected ? "checked" : ""} aria-label="Keep ${esc(t.title)} on the device"></div>`;
       } else if (c.key === "status") {
         // Found somewhere other than its usual path on the device (moved or renamed there)?
-        const away = t.onDevice && t.deviceRel && t.deviceRel.length;
+        const away = !t.other && t.onDevice && t.deviceRel && t.deviceRel.length;
         const tip = away ? esc(deviceWhere(t)) : "";
         html += `<div class="st-${st}${away ? " moved" : ""}"${tip ? ` title="${tip}"` : ""}>${STATUS[st].label}${away ? '<span class="moved-mark" aria-hidden="true">*</span>' : ""}</div>`;
       } else if (c.key === "title" && state.playErrors.has(t.id)) {
@@ -322,7 +391,7 @@ function ensureVisible(index) {
 }
 
 function setChecked(ids, value) {
-  const changed = ids.filter((id) => byId(id) && !!byId(id).selected !== value);
+  const changed = ids.filter((id) => byId(id) && !byId(id).other && !!byId(id).selected !== value);
   for (const id of changed) byId(id).selected = value;
   updateSummary();
   render();
@@ -473,6 +542,7 @@ function updateSummary() {
     : `${checked.toLocaleString()} checked`;
   $("#syncBtn").disabled = state.busy || !state.device || (copy === 0 && remove === 0);
   $("#dupesBtn").disabled = state.busy || !state.device;
+  deviceChanged();
 }
 
 function updateDeviceInfo() {
@@ -496,11 +566,11 @@ function updateDeviceInfo() {
 // =====================================================================
 function setBusy(busy) {
   state.busy = busy;
-  for (const el of document.querySelectorAll("#libraryBar button, #libraryBar input[type=checkbox], #deviceBar button, #deviceBar select")) {
+  for (const el of document.querySelectorAll("#libraryBar button:not(.seg button), #libraryBar input[type=checkbox], #deviceBar button, #deviceBar select")) {
     el.disabled = busy;
   }
   $("#busy").hidden = !busy;
-  $("#empty").hidden = state.tracks.length > 0 || busy;
+  updateEmpty();
   if (busy) $("#progress").removeAttribute("value");
   updateSummary();
 }
@@ -549,7 +619,7 @@ async function loadTracks() {
   state.tracks = tracks;
   state.byId = new Map(tracks.map((t) => [t.id, t]));
   // Ids are stable between rescans, so playback and highlights carry over.
-  if (player.current && !state.byId.has(player.current.id)) player.stop();
+  if (player.current && !byId(player.current.id)) player.stop();
   state.sel = new Set([...state.sel].filter((id) => state.byId.has(id)));
   if (!state.byId.has(state.focus)) state.focus = null;
   if (!state.byId.has(state.anchor)) state.anchor = null;
@@ -698,12 +768,14 @@ function applyDevice(res) {
   updateDeviceInfo();
   updateSummary();
   render();
+  deviceChanged({ reloadOthers: true });
 }
 
 function clearDeviceUi() {
   state.device = null;
   for (const t of state.tracks) t.onDevice = false;
   updateDeviceInfo(); updateSummary(); render(); refreshDrives();
+  deviceChanged({ reloadOthers: true });
 }
 
 async function setDevice(folder) {
@@ -1258,6 +1330,7 @@ function playbackSnapshot() {
     track: t.id, position: audio.currentTime || 0, index: player.index,
     order: player.order.map((x) => x.id), source: player.source.map((x) => x.id),
     shuffle: player.shuffle, repeat: player.repeat,
+    playing: player.state === "playing",          // automatic updates wait while you're listening
   };
 }
 function savePlayback({ leaving = false } = {}) {
@@ -1457,4 +1530,134 @@ function pickFolder(title, start, { mustExist }) {
   } catch (err) {
     setStatus("Can't reach MusicSync. Start it again from the Start menu (or start.bat).");
   }
+})();
+
+// =====================================================================
+// About and updates (the version number at the bottom right)
+// =====================================================================
+const updates = { info: null, loadedVersion: null };
+
+/** Release notes are Markdown: show headings, bullets, **bold** and `code`; everything else as text. */
+function notesHtml(md) {
+  const inline = (s) => esc(s)
+    .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+    .replace(/(^|[^*\w])\*([^*\s][^*]*?)\*(?![*\w])/g, "$1<em>$2</em>")
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+  let html = "", list = 0;
+  const close = (to) => { while (list > to) { html += "</ul>"; list--; } };
+  for (const raw of md.replace(/\r/g, "").split("\n")) {
+    const line = raw.replace(/\s+$/, "");
+    const h = line.match(/^#{1,6}\s+(.*)/);
+    const li = line.match(/^(\s*)[-*]\s+(.*)/);
+    if (h) { close(0); html += `<h3>${inline(h[1])}</h3>`; }
+    else if (li) {
+      const depth = Math.min(3, Math.floor(li[1].length / 2) + 1);
+      while (list < depth) { html += "<ul>"; list++; }
+      close(depth);
+      html += `<li>${inline(li[2])}</li>`;
+    } else if (/^\s+\S/.test(line) && list) {
+      html = html.replace(/<\/li>$/, ` ${inline(line.trim())}</li>`);   // a bullet's next line
+    } else if (line.trim()) { close(0); html += `<p>${inline(line)}</p>`; }
+    else close(0);
+  }
+  close(0);
+  return html;
+}
+
+function showUpdateInfo(u) {
+  updates.info = u;
+  const btn = $("#versionBtn");
+  btn.textContent = `v${u.current}`;
+  btn.classList.toggle("has-update", !!u.available);
+  btn.title = u.available ? `MusicSync ${u.available.version} is available` : "About MusicSync and updates";
+  $("#aboutTitle").textContent = `MusicSync ${u.current}`;
+  $("#aboutRepo").textContent = u.repo ? `Updates come from github.com/${u.repo}` : "";
+  $("#updateAutoCheck").checked = u.autoCheck;
+  $("#updateAutoInstall").checked = u.autoInstall;
+  $("#updateAutoInstallRow").hidden = !u.canInstall;
+  $("#updateAutoCheck").disabled = $("#updateCheckBtn").disabled = !u.repo || u.state !== "idle";
+  const when = u.lastCheck ? ` Last checked ${new Date(u.lastCheck * 1000).toLocaleString()}.` : "";
+  let text;
+  if (u.state === "checking") text = "Checking for updates…";
+  else if (u.state === "downloading") text = `Downloading MusicSync ${u.available.version}… ${Math.round(u.progress * 100)}%`;
+  else if (u.state === "installing") text = `Installing MusicSync ${u.available.version}. Windows will ask for permission, then MusicSync restarts and this page reloads.`;
+  else if (u.available) text = `MusicSync ${u.available.version} is available. You have ${u.current}.`;
+  else if (u.error) text = u.error + when;
+  else if (!u.repo) text = "This copy doesn't know which GitHub repo it came from, so it can't check for updates.";
+  else text = (u.lastCheck ? "You have the latest version." : "Not checked yet.") + when;
+  $("#updateText").textContent = text;
+  const prog = $("#updateProgress");
+  prog.hidden = u.state !== "downloading";
+  prog.value = u.progress || 0;
+  const notes = $("#updateNotes");
+  notes.hidden = !(u.available && u.available.notes);
+  if (u.available) notes.innerHTML = notesHtml(u.available.notes || "");
+  const rel = $("#updateRelease");
+  rel.hidden = !u.available;
+  if (u.available) rel.href = u.available.url;
+  const install = $("#updateInstallBtn");
+  install.hidden = !(u.available && u.canInstall);
+  install.disabled = u.state !== "idle";
+  if (u.available) install.textContent = `Install ${u.available.version}`;
+  $("#updateHint").textContent = u.canInstall
+    ? "Installing needs administrator permission, because MusicSync is in Program Files. Your settings, ticks and music aren't touched."
+    : (u.available ? "This copy runs from source: download the new version from the release page, or update your copy of the repo." : "");
+}
+
+async function refreshUpdates() {
+  try { showUpdateInfo(await api.get("/api/update")); } catch { /* server busy or restarting */ }
+}
+
+/** While an update installs, MusicSync goes away and comes back as the new version: reload then. */
+async function waitForNewVersion() {
+  const from = updates.loadedVersion;
+  const until = Date.now() + 10 * 60 * 1000;
+  while (Date.now() < until) {
+    await new Promise((r) => setTimeout(r, 2000));
+    try {
+      const p = await api.get("/api/ping");
+      if (p.version && p.version !== from) { location.reload(); return; }
+      const u = await api.get("/api/update");
+      if (u.state === "idle" && !u.available) break;
+      showUpdateInfo(u);
+      if (u.state === "idle" && u.error) return;          // it didn't start: the dialog says why
+    } catch { /* restarting */ }
+  }
+}
+
+$("#versionBtn").addEventListener("click", () => { refreshUpdates(); $("#about").showModal(); });
+$("#updateCheckBtn").addEventListener("click", async () => {
+  showUpdateInfo({ ...updates.info, state: "checking" });
+  try { showUpdateInfo(await api.send("/api/update/check")); } catch (err) { message("Couldn't check for updates", err.message); }
+});
+for (const [id, key] of [["#updateAutoCheck", "autoCheck"], ["#updateAutoInstall", "autoInstall"]]) {
+  $(id).addEventListener("change", async (e) => {
+    try { showUpdateInfo(await api.send("/api/update/settings", { [key]: e.target.checked })); }
+    catch (err) { message("Couldn't save that", err.message); }
+  });
+}
+$("#updateInstallBtn").addEventListener("click", async () => {
+  const u = updates.info;
+  if (!u || !u.available) return;
+  if (state.busy) { message("Wait a moment", "Let the current task finish, then install the update."); return; }
+  try {
+    await api.send("/api/update/install");
+    showUpdateInfo({ ...u, state: "downloading", progress: 0 });
+    player.pause();
+    const poll = setInterval(refreshUpdates, 700);
+    await waitForNewVersion();
+    clearInterval(poll);
+  } catch (err) {
+    message("Couldn't install the update", err.message);
+  }
+});
+
+(async () => {
+  try {
+    const u = await api.get("/api/update");
+    updates.loadedVersion = u.current;
+    showUpdateInfo(u);
+  } catch { /* shown on the next try */ }
+  setInterval(() => { if (!$("#about").open) refreshUpdates(); }, 10 * 60 * 1000);
 })();

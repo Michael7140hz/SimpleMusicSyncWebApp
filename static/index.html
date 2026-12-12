@@ -21,6 +21,10 @@
     <button id="browseLibrary" title="Add another folder of music to the list">Add folder…</button>
     <label class="check"><input type="checkbox" id="recursive" checked> Include subfolders</label>
     <button id="rescan">Rescan</button>
+    <div class="seg" id="viewSwitch" role="group" aria-label="Show">
+      <button type="button" id="viewLibrary" aria-pressed="true" title="Every song in your music folders">Library</button>
+      <button type="button" id="viewDevice" aria-pressed="false" title="Only what's on the device, including songs that aren't in your music folders">On device</button>
+    </div>
     <input id="filter" type="search" class="filter" placeholder="Filter by title, artist, album, genre" aria-label="Filter songs">
     <button id="themeBtn" class="icon" title="Switch to dark mode" aria-label="Switch to dark mode">
       <svg viewBox="0 0 24 24" id="themeIcon"></svg>
@@ -49,7 +53,7 @@
     <div class="grid-head" id="gridHead"></div>
     <div class="grid-body" id="gridBody"></div>
     <div class="empty" id="empty">
-      <p>Choose your music folder to see your songs.</p>
+      <p id="emptyText">Choose your music folder to see your songs.</p>
       <button class="primary" id="emptyBrowse">Choose music folder…</button>
     </div>
   </main>
@@ -107,6 +111,7 @@
       <progress id="progress" max="1" value="0"></progress>
       <button id="cancelBtn">Cancel</button>
     </div>
+    <button type="button" class="version-btn" id="versionBtn" title="About MusicSync and updates">MusicSync</button>
   </footer>
 </div>
 
@@ -217,6 +222,27 @@
     <div class="dlg-actions">
       <button value="cancel">Cancel</button>
       <button value="ok" class="primary" id="dupesOk">Remove from device</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="about">
+  <form method="dialog" class="dlg">
+    <h2 id="aboutTitle">MusicSync</h2>
+    <p class="hint" id="aboutRepo"></p>
+    <div class="update-box" id="updateBox">
+      <p id="updateText">Checking…</p>
+      <progress id="updateProgress" max="1" value="0" hidden></progress>
+      <div class="update-notes" id="updateNotes" hidden></div>
+    </div>
+    <label class="check"><input type="checkbox" id="updateAutoCheck"> Check for updates automatically (once a day)</label>
+    <label class="check" id="updateAutoInstallRow"><input type="checkbox" id="updateAutoInstall"> Install updates automatically, when nothing's playing or syncing</label>
+    <p class="hint" id="updateHint"></p>
+    <div class="dlg-actions">
+      <a id="updateRelease" class="button-link" target="_blank" rel="noopener" hidden>Release page</a>
+      <button type="button" id="updateCheckBtn">Check now</button>
+      <button type="button" class="primary" id="updateInstallBtn" hidden>Install update</button>
+      <button value="cancel">Close</button>
     </div>
   </form>
 </dialog>

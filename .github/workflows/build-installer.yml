@@ -65,4 +65,5 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: packaging/Output/*.exe
-          generate_release_notes: true
+          name: MusicSync ${{ steps.prep.outputs.version }}
+          body_path: packaging/build/release_notes.md   # this version's section of CHANGELOG.md

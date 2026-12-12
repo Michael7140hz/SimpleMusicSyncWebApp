@@ -18,7 +18,10 @@ the only place to change it.
 
 ## Release a new version (GitHub builds it)
 
-1. Change `VERSION` in `server.py` (say to `1.1.0`) and commit.
+1. Change `VERSION` in `server.py` (say to `1.1.0`), add a `## [1.1.0] - date`
+   section at the top of `CHANGELOG.md` saying what changed, and commit. That
+   section becomes the release's notes on GitHub, and it's what MusicSync shows
+   under "what's new" before updating.
 2. Tag that commit `v1.1.0` and push the tag. In GitHub Desktop: History >
    right-click the commit > Create Tag, then Push. Or on the command line:
 
@@ -32,6 +35,11 @@ the only place to change it.
 
 To try a build without releasing it: Actions > Build Windows installer > Run
 workflow. The installer is then a download on that run's page.
+
+Installed copies of MusicSync check the repo's **latest release** for updates
+(see "Updates" in the main README), so publishing a release is what makes an
+update available. Drafts and pre-releases are skipped. The build records which
+repo it came from (`build_info.json`), so a fork's builds check the fork.
 
 ## Build it on your own PC
 

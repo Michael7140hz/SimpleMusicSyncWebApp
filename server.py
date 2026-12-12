@@ -23,6 +23,7 @@ import json
 import logging
 import logging.handlers
 import mimetypes
+import re
 import os
 import shutil
 import sqlite3
@@ -32,6 +33,7 @@ import sys
 import threading
 import time
 import traceback
+import urllib.error
 import urllib.request
 import webbrowser
 from pathlib import Path
@@ -45,7 +47,7 @@ if sys.stdout is None:          # started with pythonw.exe (tray mode)
 if sys.stderr is None:
     sys.stderr = open(os.devnull, "w")
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"   # also add the changes to CHANGELOG.md
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("MUSICSYNC_PORT", "8765"))
 IS_WIN = os.name == "nt"
@@ -492,7 +494,7 @@ def converted_file(t: dict) -> Path:
         st = os.stat(src)
     except OSError as e:
         raise ConvertError(f"Couldn't read the file ({e.strerror or e}).")
-    stem = f"{t['id']}-{st.st_size}-{st.st_mtime_ns}"
+    stem = f"{t.get('cachekey', t['id'])}-{st.st_size}-{st.st_mtime_ns}"
 
     with _convert_locks_guard:
         lock = _convert_locks.setdefault(stem, threading.Lock())
@@ -561,7 +563,7 @@ def _trim_convert_cache() -> None:
 
 
 def public_track(t: dict) -> dict:
-    return {k: v for k, v in t.items() if k not in ("path", "qhash", "devrel", "root")}
+    return {k: v for k, v in t.items() if k not in ("path", "qhash", "devrel", "root", "cachekey")}
 
 
 # ---------------------------------------------------------------------------
@@ -728,6 +730,9 @@ class Device:
         self.key = os.path.normcase(self.folder)
         self.files: dict[str, tuple[str, int, int]] = {}   # relkey -> (rel, size, mtime_ns)
         self.matches: dict[int, list[str]] = {}            # song id -> device paths (rel) holding it
+        # Music files on the device that aren't any song in the music folders (see others()).
+        self.other_ids: dict[str, int] = {}                 # relkey -> id (negative, stable while it runs)
+        self.other_tags: dict[str, tuple] = {}              # relkey -> (size, mtime_ns, tags)
 
     def scan(self) -> None:
         files = {}
@@ -809,6 +814,31 @@ class Device:
     def has(self, t: dict) -> bool:
         return t["id"] in self.matches
 
+    def others(self) -> list[dict]:
+        """Songs on the device that aren't in the music folders (put there some other way, or
+        from a music folder that's no longer listed). Tags are read from the device, once."""
+        held = {norm_rel(r) for rels in self.matches.values() for r in rels}
+        out = []
+        for k, (rel, size, mtime) in sorted(self.files.items()):
+            if k in held or os.path.splitext(k)[1].lower() not in EXTENSIONS:
+                continue
+            path = os.path.join(self.folder, rel)
+            cached = self.other_tags.get(k)
+            if cached and cached[0] == size and cached[1] == mtime:
+                tags = cached[2]
+            else:
+                tags = read_tags(path, size)
+                self.other_tags[k] = (size, mtime, tags)
+            if k not in self.other_ids:
+                self.other_ids[k] = -(len(self.other_ids) + 1)
+            t = {"id": self.other_ids[k], "rel": rel, "size": size, **{f: tags[f] for f in TAG_FIELDS},
+                 "path": path, "devrel": rel, "folder": None, "selected": False, "onDevice": True,
+                 "deviceRel": rel, "other": True,
+                 # converted copies are kept by this, as ids are only stable while MusicSync runs
+                 "cachekey": "dev" + hashlib.sha1(os.path.normcase(path).encode()).hexdigest()[:16]}
+            out.append(t)
+        return out
+
     def copies(self, t: dict) -> list[str]:
         """Where the song is on the device (paths relative to the device folder)."""
         return self.matches.get(t["id"], [])
@@ -871,6 +901,7 @@ class State:
             saved = [self.settings["library"]] if self.settings.get("library") else []
         self.libraries: list[str] = [str(f) for f in saved]
         self.shown_key: str | None = None
+        self.others_by_id: dict[int, dict] = {}   # device files not in the music folders (see Device.others)
         self.recursive = bool(self.settings.get("recursive", True))
         self.tracks: list[dict] = []
         self.by_id: dict[int, dict] = {}
@@ -1338,6 +1369,7 @@ def index():
 def get_state():
     with S.lock:
         return jsonify({
+            "version": VERSION,
             "libraries": S.libraries,
             "missingLibraries": [f for f in S.libraries if not os.path.isdir(f)],
             "recursive": S.recursive,
@@ -1387,6 +1419,7 @@ def set_library():
     with S.lock:
         if S.device and any(paths_overlap(f, S.device.folder) for f in folders):
             S.device = None
+            S.others_by_id = {}
             S.saved_device = None
             warning = "A music folder overlapped the device folder, so the device was cleared. Choose it again."
     try:
@@ -1428,6 +1461,7 @@ def set_device():
     moved = dev.match(tracks)                            # may read files: done outside the lock
     with S.lock:
         S.device = dev
+        S.others_by_id = {}
         S.saved_device = dev.folder
         apply_device(dev)
         # Songs already on the chosen device get ticked, so nothing there is proposed for deletion.
@@ -1455,10 +1489,12 @@ def refresh_device():
         if S.device and not device_available(S.device.folder):
             activity(f"{S.device.folder} was disconnected. Your ticks are kept for when it's back.", "warning")
             S.device = None
+            S.others_by_id = {}
         elif (not S.device and S.saved_device and device_available(S.saved_device)
               and not any(paths_overlap(S.saved_device, lib) for lib in S.libraries)):
             activity(f"{S.saved_device} reconnected.", "success")
             S.device = Device(S.saved_device)
+            S.others_by_id = {}
         device, tracks = S.device, list(S.tracks)
     moved = 0
     if device:
@@ -1476,6 +1512,7 @@ def refresh_device():
 def clear_device():
     with S.lock:
         S.device = None
+        S.others_by_id = {}
         S.saved_device = None
         for t in S.tracks:
             t["onDevice"] = False
@@ -1522,6 +1559,8 @@ def get_playback():
 def save_playback():
     body = request.get_json(silent=True)
     f = _playback_file()
+    if body and body.get("track") and body.get("playing"):
+        UPDATES.last_playback = time.time()      # automatic updates wait until you're not listening
     if not body or not body.get("track"):
         _try_remove(str(f))           # nothing to resume (stopped, or the list finished)
         return jsonify({"ok": True})
@@ -1610,10 +1649,33 @@ def cancel_job():
     return jsonify({"ok": True})
 
 
-@app.get("/api/audio/<int:track_id>")
-def audio(track_id: int):
+def find_song(track_id):
+    """A song in the list, or (negative ids) a device file that isn't in the music folders."""
     with S.lock:
-        t = S.by_id.get(track_id)
+        if not isinstance(track_id, int):
+            return None
+        if track_id >= 0:
+            return S.by_id.get(track_id)
+        return S.others_by_id.get(track_id)
+
+
+@app.get("/api/device/others")
+def device_others():
+    """Music files on the device that aren't songs in the music folders, with their tags."""
+    with S.lock:
+        device = S.device
+    if not device:
+        return jsonify({"tracks": []})
+    others = device.others()                    # may read tags from the device: outside the lock
+    with S.lock:
+        if S.device is device:
+            S.others_by_id = {t["id"]: t for t in others}
+    return jsonify({"tracks": [public_track(t) for t in others]})
+
+
+@app.get("/api/audio/<int(signed=True):track_id>")
+def audio(track_id: int):
+    t = find_song(track_id)
     if not t or not os.path.isfile(t["path"]):
         abort(404)
     ext = os.path.splitext(t["path"])[1].lower()
@@ -1622,11 +1684,10 @@ def audio(track_id: int):
                      conditional=True)
 
 
-@app.post("/api/convert/<int:track_id>")
+@app.post("/api/convert/<int(signed=True):track_id>")
 def convert(track_id: int):
     """Prepares a browser-friendly copy of a song. Can take a few seconds."""
-    with S.lock:
-        t = S.by_id.get(track_id)
+    t = find_song(track_id)
     if not t:
         return error("Unknown song.", 404)
     try:
@@ -1636,13 +1697,12 @@ def convert(track_id: int):
     return jsonify({"ok": True, "format": out.suffix[1:].upper()})
 
 
-@app.get("/api/art/<int:track_id>")
+@app.get("/api/art/<int(signed=True):track_id>")
 def art(track_id: int):
     size = request.args.get("size", "small")
     if size not in ART_SIZES:
         size = "small"
-    with S.lock:
-        t = S.by_id.get(track_id)
+    t = find_song(track_id)
     if not t:
         abort(404)
     path = album_art(t, size)
@@ -1653,10 +1713,9 @@ def art(track_id: int):
     return resp
 
 
-@app.get("/api/converted/<int:track_id>")
+@app.get("/api/converted/<int(signed=True):track_id>")
 def converted_audio(track_id: int):
-    with S.lock:
-        t = S.by_id.get(track_id)
+    t = find_song(track_id)
     if not t:
         abort(404)
     try:
@@ -1667,11 +1726,10 @@ def converted_audio(track_id: int):
     return send_file(out, mimetype=mime, conditional=True)
 
 
-@app.get("/api/check/<int:track_id>")
+@app.get("/api/check/<int(signed=True):track_id>")
 def check_file(track_id: int):
     """Called by the page when a song won't play, to work out why."""
-    with S.lock:
-        t = S.by_id.get(track_id)
+    t = find_song(track_id)
     if not t:
         return jsonify({"known": False})
     path = t["path"]
@@ -1699,9 +1757,7 @@ def check_file(track_id: int):
 @app.post("/api/reveal")
 def reveal():
     body = request.get_json(silent=True) or {}
-    with S.lock:
-        i = body.get("id")
-        t = S.by_id.get(i) if isinstance(i, int) else None
+    t = find_song(body.get("id"))
     if not t:
         return error("Unknown song.")
     try:
@@ -1758,6 +1814,7 @@ def restore_last_session():
     dev = S.saved_device
     if dev and device_available(dev):
         S.device = Device(dev)
+        S.others_by_id = {}
     elif dev:
         activity(f"{dev} isn't connected. Plug the drive in and it reconnects automatically.", "warning")
     if S.libraries:
@@ -1778,6 +1835,321 @@ def show_message(text: str, ask: bool = False) -> bool:
             pass
     print(text)
     return True
+
+
+# ---------------------------------------------------------------------------
+# Updates: MusicSync checks the GitHub repo it was built from for a newer release.
+# The installed version can download that release's installer and run it quietly;
+# Windows asks for permission (it updates Program Files), then MusicSync restarts.
+# Running from source, it only says that a newer version is out, with a link.
+# ---------------------------------------------------------------------------
+UPDATE_INTERVAL = 24 * 3600            # automatic checks: once a day
+GITHUB_API = os.environ.get("MUSICSYNC_GITHUB_API", "https://api.github.com")   # changeable for testing
+INSTALLER_NAME = re.compile(r"^MusicSync-Setup-[0-9.]+\.exe$", re.I)
+_stop_hooks: list = []                  # how to quit this run (set by main / run_tray)
+
+
+def git_remote_repo(folder: Path):
+    """owner/name of the GitHub repo that a source folder was cloned from, if any."""
+    try:
+        text = (folder / ".git" / "config").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    m = re.search(r'\[remote "origin"\][^\[]*?url\s*=\s*\S*github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?\s*$', text, re.M)
+    return m.group(1) if m else None
+
+
+def update_repo():
+    """The repo to check: MUSICSYNC_UPDATE_REPO, else the one the build came from
+    (build_info.json, written by packaging/prepare.py), else the source folder's git remote."""
+    if os.environ.get("MUSICSYNC_UPDATE_REPO"):
+        return os.environ["MUSICSYNC_UPDATE_REPO"].strip() or None
+    try:
+        repo = json.loads((RES_DIR / "build_info.json").read_text(encoding="utf-8")).get("repo")
+        if repo:
+            return repo
+    except (OSError, ValueError):
+        pass
+    return git_remote_repo(APP_DIR)
+
+
+def version_tuple(v: str):
+    m = re.match(r"^v?(\d+)\.(\d+)\.(\d+)$", (v or "").strip())
+    return tuple(int(x) for x in m.groups()) if m else None
+
+
+def can_install_updates() -> bool:
+    return FROZEN and IS_WIN
+
+
+class Updates:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.repo = update_repo()
+        self.available = None           # {version, notes, url, asset, size, sha256}
+        self.error = ""
+        self.state = "idle"             # idle | checking | downloading | installing
+        self.progress = 0.0
+        self.installer: Path | None = None
+        self.last_playback = 0.0        # when the page last said music was playing
+
+    @property
+    def auto_check(self) -> bool:
+        return S.settings.get("updateCheck", True) is not False
+
+    @property
+    def auto_install(self) -> bool:
+        return bool(S.settings.get("updateInstall", False))
+
+    def to_json(self) -> dict:
+        with self.lock:
+            return {
+                "current": VERSION, "repo": self.repo, "canInstall": can_install_updates(),
+                "autoCheck": self.auto_check, "autoInstall": self.auto_install,
+                "lastCheck": S.settings.get("updateLastCheck"),
+                "available": {k: self.available[k] for k in ("version", "notes", "url")} if self.available else None,
+                "error": self.error, "state": self.state, "progress": self.progress,
+            }
+
+    def _get(self, url: str, timeout: float = 20):
+        req = urllib.request.Request(url, headers={"User-Agent": f"MusicSync/{VERSION}",
+                                                   "Accept": "application/vnd.github+json"})
+        return urllib.request.urlopen(req, timeout=timeout)
+
+    def check(self, quiet: bool = False) -> None:
+        """Asks GitHub for the latest release. quiet: only say something when there's news."""
+        with self.lock:
+            if self.state != "idle":
+                return
+            if not self.repo:
+                self.error = "This copy doesn't know which GitHub repo it came from, so it can't check."
+                return
+            self.state, self.error = "checking", ""
+        try:
+            with self._get(f"{GITHUB_API}/repos/{self.repo}/releases/latest") as r:
+                rel = json.loads(r.read().decode("utf-8"))
+            latest = version_tuple(rel.get("tag_name", ""))
+            found = None
+            if latest and latest > version_tuple(VERSION):
+                asset = next((a for a in rel.get("assets", []) if INSTALLER_NAME.match(a.get("name", ""))), None)
+                digest = (asset or {}).get("digest") or ""
+                found = {
+                    "version": ".".join(map(str, latest)),
+                    "notes": (rel.get("body") or "").strip()[:20000],
+                    "url": rel.get("html_url") or f"https://github.com/{self.repo}/releases/latest",
+                    "asset": asset.get("browser_download_url") if asset else None,
+                    "size": asset.get("size") if asset else None,
+                    "sha256": digest[7:].lower() if digest.startswith("sha256:") else None,
+                }
+            with self.lock:
+                news = found and (not self.available or self.available["version"] != found["version"])
+                self.available = found
+            S.settings["updateLastCheck"] = time.time()
+            save_settings(S.settings)
+            if news:
+                activity(f"MusicSync {found['version']} is available (you have {VERSION}). "
+                         "Click the version number at the bottom right to see what's new.", "success")
+                tray_notify(f"MusicSync {found['version']} is available.")
+            elif not quiet:
+                activity(f"MusicSync {VERSION} is the latest version.")
+            log.info("Update check: latest release %s, this is %s", rel.get("tag_name"), VERSION)
+        except urllib.error.HTTPError as e:
+            msg = ("No releases found in the repo yet." if e.code == 404 else
+                   "GitHub is limiting checks from this network right now; try again later." if e.code in (403, 429)
+                   else f"GitHub answered with an error ({e.code}).")
+            with self.lock:
+                self.error = msg
+            if not quiet:
+                activity("Couldn't check for updates: " + msg, "warning")
+        except Exception as e:
+            with self.lock:
+                self.error = f"Couldn't reach GitHub ({getattr(e, 'reason', e)})."
+            log.info("Update check failed: %s", e)
+            if not quiet:
+                activity("Couldn't check for updates: " + self.error, "warning")
+        finally:
+            with self.lock:
+                self.state = "idle"
+
+    def download(self) -> Path:
+        """Downloads the available release's installer (once) and checks it arrived intact."""
+        info = self.available
+        if not info or not info.get("asset"):
+            raise RuntimeError("That release has no installer attached. Download it from the release page instead.")
+        folder = LOCAL_DIR / "updates"
+        folder.mkdir(parents=True, exist_ok=True)
+        out = folder / f"MusicSync-Setup-{info['version']}.exe"
+        if out.is_file() and info.get("size") == out.stat().st_size and self._hash_ok(out, info):
+            return out
+        tmp = out.with_suffix(".part")
+        with self.lock:
+            self.state, self.progress = "downloading", 0.0
+        try:
+            with self._get(info["asset"], timeout=60) as r, open(tmp, "wb") as f:
+                total = int(r.headers.get("Content-Length") or info.get("size") or 0)
+                done = 0
+                while chunk := r.read(1 << 16):
+                    f.write(chunk)
+                    done += len(chunk)
+                    if total:
+                        self.progress = min(1.0, done / total)
+            if info.get("size") and tmp.stat().st_size != info["size"]:
+                raise RuntimeError("The download was incomplete.")
+            if not self._hash_ok(tmp, info):
+                raise RuntimeError("The download didn't match the release's checksum, so it wasn't used.")
+            os.replace(tmp, out)
+            return out
+        finally:
+            _try_remove(str(tmp))
+            with self.lock:
+                if self.state == "downloading":
+                    self.state = "idle"
+
+    @staticmethod
+    def _hash_ok(path: Path, info: dict) -> bool:
+        if not info.get("sha256"):
+            return True                       # older GitHub releases list no checksum
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            while chunk := f.read(1 << 20):
+                h.update(chunk)
+        return h.hexdigest() == info["sha256"]
+
+    def install(self, reason: str = "") -> None:
+        """Downloads and runs the installer, then quits so it can replace the program files.
+        A small script waits for MusicSync to close, runs the installer quietly (Windows asks
+        for permission), and starts MusicSync again, whether or not the update went in."""
+        if not can_install_updates():
+            raise RuntimeError("Only the installed version can update itself. Download the new version "
+                               "from the release page.")
+        with self.lock:
+            if self.state != "idle":
+                raise RuntimeError("An update is already in progress.")
+        path = self.download()
+        version = self.available["version"]
+        with self.lock:
+            self.state = "installing"
+        log_file = path.parent / "install.log"
+        script = path.parent / "install-update.cmd"
+        script.write_text(
+            "@echo off\r\n"
+            "rem Written by MusicSync to install an update. Safe to delete.\r\n"
+            "ping -n 4 127.0.0.1 >nul\r\n"
+            f'start "" /wait "{path}" /SILENT /SP- /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /LOG="{log_file}"\r\n'
+            f'start "" "{sys.executable}" --no-browser\r\n', encoding="utf-8")
+        S.settings["updatePending"] = version
+        save_settings(S.settings)
+        activity(f"Installing MusicSync {version}{reason}. Windows will ask for permission; "
+                 "MusicSync restarts when it's done.", "info")
+        log.info("Starting update to %s with %s", version, path)
+        subprocess.Popen(["cmd.exe", "/c", str(script)], cwd=str(path.parent),
+                         creationflags=NO_WINDOW | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+                         close_fds=True)
+        threading.Timer(1.0, quit_now).start()   # let the page get its answer first
+
+    def after_start(self) -> None:
+        """Reports how an update started by the previous run went, and tidies up."""
+        pending = S.settings.pop("updatePending", None)
+        if pending:
+            save_settings(S.settings)
+            if version_tuple(VERSION) >= (version_tuple(pending) or (0,)):
+                activity(f"Updated to MusicSync {VERSION}. See what's new: click the version number "
+                         "at the bottom right.", "success")
+            else:
+                log_file = LOCAL_DIR / "updates" / "install.log"
+                activity(f"The update to {pending} didn't install, so this is still {VERSION}. If someone else "
+                         "on this PC has MusicSync open, it can only be updated once they quit it. "
+                         f"Setup's log: {log_file}", "warning")
+        folder = LOCAL_DIR / "updates"
+        if folder.is_dir():
+            for f in folder.glob("MusicSync-Setup-*.exe"):
+                v = version_tuple(f.stem.rsplit("-", 1)[-1])
+                if v and v <= version_tuple(VERSION):
+                    _try_remove(str(f))
+
+    def idle(self) -> bool:
+        with S.lock:
+            busy = bool(S.job and S.job.running)
+        return not busy and time.time() - self.last_playback > 120
+
+    def loop(self) -> None:
+        """Automatic checks (once a day), and automatic installs when nothing's going on."""
+        time.sleep(15)
+        while True:
+            try:
+                last = S.settings.get("updateLastCheck") or 0
+                if self.auto_check and time.time() - last > UPDATE_INTERVAL:
+                    self.check(quiet=True)
+                if (self.auto_install and self.available and self.available.get("asset")
+                        and can_install_updates() and self.state == "idle" and self.idle()):
+                    self.install(" automatically")
+                    return
+            except Exception:
+                log.warning("Update loop: %s", traceback.format_exc())
+            time.sleep(300)
+
+
+UPDATES = Updates()
+
+
+def quit_now() -> None:
+    for hook in _stop_hooks:
+        try:
+            hook()
+        except Exception:
+            pass
+
+
+_tray_icon = None
+
+
+def tray_notify(text: str) -> None:
+    try:
+        if _tray_icon is not None:
+            _tray_icon.notify(text, "MusicSync")
+    except Exception:
+        pass
+
+
+@app.get("/api/update")
+def update_status():
+    return jsonify(UPDATES.to_json())
+
+
+@app.post("/api/update/check")
+def update_check():
+    UPDATES.check()
+    return jsonify(UPDATES.to_json())
+
+
+@app.post("/api/update/settings")
+def update_settings():
+    body = request.get_json(silent=True) or {}
+    if "autoCheck" in body:
+        S.settings["updateCheck"] = bool(body["autoCheck"])
+    if "autoInstall" in body:
+        S.settings["updateInstall"] = bool(body["autoInstall"])
+    save_settings(S.settings)
+    return jsonify(UPDATES.to_json())
+
+
+@app.post("/api/update/install")
+def update_install():
+    if not UPDATES.available:
+        return error("There's no update to install.")
+    with S.lock:
+        if S.job and S.job.running:
+            return error("Wait for the current task to finish, then install the update.", 409)
+
+    def run():
+        try:
+            UPDATES.install()
+        except Exception as e:
+            with UPDATES.lock:
+                UPDATES.state, UPDATES.error = "idle", str(e)
+            activity(f"Couldn't install the update: {e}", "error")
+    threading.Thread(target=run, daemon=True).start()
+    return jsonify({"ok": True})
 
 
 def running_copy(url: str):
@@ -1895,8 +2267,23 @@ def run_tray(server, url: str) -> None:
     if autostart_supported():
         items.append(pystray.MenuItem("Start with Windows", toggle_autostart,
                                       checked=lambda item: autostart_enabled()))
+    def check_updates(icon, item):
+        def run():
+            UPDATES.check()
+            info = UPDATES.to_json()
+            if info["available"]:
+                tray_notify(f"MusicSync {info['available']['version']} is available. Open MusicSync and "
+                            "click the version number at the bottom right to update.")
+            else:
+                tray_notify(info["error"] or f"MusicSync {VERSION} is the latest version.")
+        threading.Thread(target=run, daemon=True).start()
+
+    items.append(pystray.MenuItem("Check for updates", check_updates))
     items += [pystray.Menu.SEPARATOR, pystray.MenuItem("Quit MusicSync", quit_app)]
     icon = pystray.Icon("MusicSync", make_tray_image(), f"MusicSync {VERSION}", menu=pystray.Menu(*items))
+    global _tray_icon
+    _tray_icon = icon
+    _stop_hooks.append(icon.stop)
 
     def setup(icon):
         icon.visible = True
@@ -2002,6 +2389,8 @@ def main() -> None:
     else:
         log.warning("FFmpeg not found, so WMA, AIFF and similar won't play: %s", FFMPEG_PROBLEM)
     restore_last_session()
+    UPDATES.after_start()
+    threading.Thread(target=UPDATES.loop, daemon=True, name="updates").start()
 
     if not no_browser:
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()
@@ -2019,6 +2408,7 @@ def main() -> None:
         server.shutdown()
         log.info("MusicSync stopped from the tray menu.")
     else:
+        _stop_hooks.append(lambda: threading.Thread(target=server.shutdown, daemon=True).start())
         print(f"MusicSync is running at {url}\nKeep this window open while you use it. Press Ctrl+C to stop.\n"
               f"A log is kept in {LOG_FILE}")
         try:

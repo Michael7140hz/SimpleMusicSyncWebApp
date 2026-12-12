@@ -133,11 +133,21 @@ button, input, select { font: inherit; color: inherit; }
 }
 .folder-chip button.remove:hover, .folder-chip button.remove:focus-visible { color: var(--zune-magenta); }
 .filter { flex: 0 1 260px; margin-left: auto; }
+/* Library / On device switch: two joined keys, the chosen one lit in magenta */
+.seg { display: inline-flex; margin-left: auto; flex: none; }
+.seg + .filter { margin-left: 0; }
+.seg button { border-radius: 0; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.seg button:first-child { border-radius: 3px 0 0 3px; }
+.seg button:last-child { border-radius: 0 3px 3px 0; margin-left: -1px; }
+.seg button[aria-pressed="true"] { background: var(--accent-text); border-color: var(--accent-text); color: var(--accent-ink); position: relative; }
+:root[data-theme="dark"] .seg button[aria-pressed="true"] { background: #C8007A; border-color: #C8007A; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .seg button[aria-pressed="true"] { background: #C8007A; border-color: #C8007A; } }
 .device-info { flex: 1 1 0; min-width: 60px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .summary { font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--muted); }
 .device-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 .autosync { padding: 0 4px; white-space: nowrap; }
 .check { display: inline-flex; align-items: center; gap: 6px; user-select: none; }
+.check[hidden] { display: none; }
 input[type=checkbox] { accent-color: var(--accent); }
 
 input:not([type]), input[type=search], select {
@@ -207,6 +217,7 @@ button.icon svg { width: 18px; height: 18px; fill: currentColor; }
 .st-copy { color: var(--copy); }
 .st-on { color: var(--on); }
 .st-remove { color: var(--remove); font-weight: 700; }
+.st-other { color: var(--muted); font-style: italic; }
 .moved { cursor: help; }
 .moved-mark { margin-left: 2px; color: var(--accent-text); font-weight: 700; }
 
@@ -630,4 +641,33 @@ dialog.wide { width: min(980px, 96vw); }
   .theater-btn { margin-right: 0; }
   .player { grid-template-areas: "now now" "transport transport" "volume volume" "seek seek"; }
   .transport { gap: 4px; }
+}
+
+/* Version number in the status bar: opens About & updates. A magenta dot when there's an update. */
+.version-btn {
+  flex: none; margin-left: auto; height: 22px; padding: 0 8px; border-color: transparent; background: none;
+  color: var(--muted); font-weight: 400; text-transform: none; letter-spacing: 0; font-variant-numeric: tabular-nums;
+}
+.version-btn:hover:not(:disabled) { color: inherit; }
+.version-btn.has-update { color: var(--accent-text); font-weight: 700; }
+.version-btn.has-update::before {
+  content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%;
+  background: var(--zune-magenta); vertical-align: 1px;
+}
+#about { width: min(620px, 94vw); }
+.update-box { display: grid; gap: 8px; padding: 12px 14px; background: var(--surface-alt); border-radius: 3px; }
+.update-box p { margin: 0; }
+.update-box progress { width: 100%; accent-color: var(--accent); }
+.update-notes {
+  max-height: 260px; overflow: auto; font-size: 13px; line-height: 1.45;
+  border-top: 1px solid var(--line); padding-top: 4px;
+}
+.update-notes h3 { margin: 8px 0 2px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .03em; color: var(--muted); }
+.update-notes ul { margin: 2px 0; padding-left: 18px; }
+.update-notes p { margin: 4px 0; }
+.update-notes code { font-size: 12px; }
+.update-notes a { color: var(--accent-text); }
+.button-link {
+  display: inline-flex; align-items: center; height: 28px; padding: 0 12px; margin-right: auto;
+  color: var(--accent-text); font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .02em;
 }

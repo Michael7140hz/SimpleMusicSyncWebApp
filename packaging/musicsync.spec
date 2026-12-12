@@ -25,7 +25,9 @@ a = Analysis(
     [os.path.join(ROOT, "server.py")],
     pathex=[ROOT],
     binaries=[(ffmpeg, ".")],
-    datas=[(os.path.join(ROOT, "static"), "static"), (os.path.join(ROOT, "LICENSE"), ".")],
+    datas=[(os.path.join(ROOT, "static"), "static"), (os.path.join(ROOT, "LICENSE"), "."),
+           (os.path.join(ROOT, "CHANGELOG.md"), "."),
+           (os.path.join(BUILD, "build_info.json"), ".")],     # which repo to check for updates
     # pystray chooses its tray backend at run time, so PyInstaller can't see it.
     hiddenimports=["pystray._win32"] if WIN else ["pystray._xorg", "pystray._dummy"],
     # imageio_ffmpeg isn't needed once ffmpeg.exe is bundled (it would add a second copy).

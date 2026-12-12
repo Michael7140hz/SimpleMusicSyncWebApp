@@ -5,6 +5,8 @@ small Python server on your PC reads your music folders, streams songs to the
 page, and copies/removes songs on your external drive. It only listens on
 `127.0.0.1`, so nothing else on your network can reach it.
 
+What's changed in each version: [CHANGELOG.md](CHANGELOG.md).
+
 ## Screenshots
 
 ![Song list with a device connected and a song playing](docs/screenshots/main-light.png)
@@ -54,7 +56,8 @@ packages and FFmpeg), so there's nothing else to set up and no internet needed.
 - Each Windows user has their own music folders, ticks, settings, history and
   logs (see [Where things are kept](#where-things-are-kept)). If two people are
   signed in at once, each gets their own copy of MusicSync.
-- To update, run the newer installer; your settings are kept. To remove it, use
+- MusicSync checks for new versions and can install them for you (see
+  [Updates](#updates)). Or run a newer installer yourself; your settings are kept. To remove it, use
   Settings > Apps > Installed apps > MusicSync > Uninstall. Your settings and
   library index stay in case you install it again; delete the folders listed
   under [Where things are kept](#where-things-are-kept) to remove them too.
@@ -98,6 +101,8 @@ the browser.
   the × on a folder takes it off the list. Click a column header to
   sort; type in the filter box to narrow the list. The *Type* column shows
   each file's format (MP3, FLAC, M4A, WMA…).
+- **Library / On device:** the switch next to the filter chooses what's
+  listed (see [On device view](#on-device-view)).
 - **Playing:** double-click a song or press Enter. Songs play one after
   another in the list's current sort and filter order. Keyboard media keys
   work too. The controls at the bottom left: **repeat** and **shuffle**
@@ -199,6 +204,48 @@ browser keeps them for a day. The wall is sized for your whole screen, so
 switching between windowed and full screen doesn't rebuild it, and it's kept
 when you leave Theater mode. The cover also shows in the player bar and in
 Windows' media overlay.
+
+## On device view
+
+The **Library / On device** switch next to the filter chooses what's listed:
+
+- **Library:** every song in your music folders, with its Sync tick.
+- **On device (n):** only what's on the device, with how many songs that is.
+  The filter, sorting and playback work as usual, so it's also a quick way to
+  play just what's on your device.
+
+The On device view also lists music on the device that isn't in your music
+folders: songs put there some other way, or from a music folder you've taken
+off the list. They show as *Not in library*, with their tags read from the
+device, and play from the device. MusicSync never deletes them, so they can't
+be ticked. Delete them in File Explorer if you want them gone. Unticking a
+song in this view works as in Library: it's marked *To remove* and leaves the
+list once it's synced. MusicSync remembers which view you used last.
+
+![The On device view, with a song that isn't in the music folders](docs/screenshots/on-device.png)
+
+## Updates
+
+The version number at the bottom right opens **About & updates**. A magenta dot
+next to it means a newer version is out.
+
+- MusicSync checks the GitHub repo it was built from for a newer release once a
+  day (and when you click **Check now**, or tray icon > **Check for updates**).
+  You can turn that off in the same window.
+- **Install** downloads the new installer, checks it against the checksum
+  GitHub publishes for it, and runs it. Windows asks for permission (it updates
+  Program Files), MusicSync restarts as the new version, and the page reloads
+  by itself. Your settings, ticks and music aren't touched.
+- **Install updates automatically** (off by default) does that by itself as
+  soon as nothing is playing or syncing. Windows still asks for permission each
+  time.
+- If someone else on the PC has MusicSync open, the update can only go in once
+  they quit it. MusicSync then says the update didn't install, and still works
+  as before.
+- When running from source, MusicSync only tells you a new version is out, with
+  a link to the release.
+
+![About & updates, with a new version's notes](docs/screenshots/updates.png)
 
 ## Several music folders
 
