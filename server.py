@@ -47,7 +47,7 @@ if sys.stdout is None:          # started with pythonw.exe (tray mode)
 if sys.stderr is None:
     sys.stderr = open(os.devnull, "w")
 
-VERSION = "1.1.0"   # also add the changes to CHANGELOG.md
+VERSION = "1.2.0"   # also add the changes to CHANGELOG.md
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("MUSICSYNC_PORT", "8765"))
 IS_WIN = os.name == "nt"

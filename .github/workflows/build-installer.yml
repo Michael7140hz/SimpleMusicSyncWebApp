@@ -46,14 +46,21 @@ jobs:
       - name: Check the build
         run: packaging\dist\MusicSync\MusicSync-console.exe --self-test
 
-      - name: Install Inno Setup
+      - name: Build the installer (Inno Setup)
         shell: pwsh
         run: |
-          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup --no-progress -y }
-
-      - name: Build the installer
-        shell: pwsh
-        run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q /DAppVersion=${{ steps.prep.outputs.version }} packaging\MusicSync.iss'
+          function Find-Iscc {
+            Get-ChildItem "${env:ProgramFiles(x86)}\Inno Setup *\ISCC.exe", "$env:ProgramFiles\Inno Setup *\ISCC.exe" -ErrorAction SilentlyContinue |
+              Select-Object -First 1 -ExpandProperty FullName
+          }
+          $iscc = Find-Iscc
+          if (-not $iscc) {
+            choco install innosetup --no-progress -y
+            $iscc = Find-Iscc
+          }
+          if (-not $iscc) { throw "Inno Setup couldn't be installed." }
+          & $iscc /Q "/DAppVersion=${{ steps.prep.outputs.version }}" packaging\MusicSync.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed (exit code $LASTEXITCODE)." }
 
       - uses: actions/upload-artifact@v4
         with:

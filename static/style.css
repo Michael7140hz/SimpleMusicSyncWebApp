@@ -272,6 +272,14 @@ button.icon svg { width: 18px; height: 18px; fill: currentColor; }
 .now-art[hidden] { display: none; }
 .theater-btn { display: inline-flex; align-items: center; gap: 6px; margin-right: 10px; }
 .theater-btn svg { width: 15px; height: 15px; fill: currentColor; color: var(--accent); }
+.theater-btn[hidden] { display: none; }
+/* Mini player icon: a window outline with a small filled window in its corner */
+.pip-btn svg, #thPip svg { fill: none; }
+.pip-btn svg .pip-frame, #thPip svg .pip-frame { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.pip-btn svg .pip-win, #thPip svg .pip-win { fill: currentColor; stroke: none; }
+.pip-btn svg { color: var(--accent); }
+.pip-btn[aria-pressed="true"] { border-color: var(--accent-text); color: var(--accent-text); }
+.th-ctl[hidden] { display: none; }
 .now-title { font-size: 18px; font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .now-sub { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #themeBtn svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }

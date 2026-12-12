@@ -79,6 +79,11 @@
     </div>
     <button type="button" class="viz" id="vizBtn"><canvas id="viz" aria-hidden="true"></canvas></button>
     <div class="volume">
+      <button id="pipBtn" class="theater-btn pip-btn" aria-pressed="false" hidden
+              title="Mini player: pop the player out into a small window that stays on top, to control the music while you use other sites (M)">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path class="pip-frame" d="M20 11V6a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h6"/><rect class="pip-win" x="13" y="13" width="9" height="7" rx="1"/></svg>
+        Mini Player
+      </button>
       <button id="theaterBtn" class="theater-btn" title="Theater mode: full-window player with album art (T)">
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="8" height="7" rx="1"/><rect x="13" y="4" width="8" height="4" rx="1"/><rect x="13" y="10" width="8" height="10" rx="1"/><rect x="3" y="13" width="8" height="7" rx="1"/></svg>
         Theater Mode
@@ -170,6 +175,9 @@
       <button class="th-ring" id="thPrev" title="Previous" aria-label="Previous"><svg viewBox="0 0 24 24"><path class="fill" d="M11.5 6v12L3.5 12zM20.5 6v12l-8-6z"/></svg></button>
       <button class="th-ring th-play" id="thPlay" title="Play / pause (Space)" aria-label="Play"><svg viewBox="0 0 24 24" id="thPlayIcon"></svg></button>
       <button class="th-ring" id="thNext" title="Next" aria-label="Next"><svg viewBox="0 0 24 24"><path class="fill" d="M12.5 6v12l8-6zM3.5 6v12l8-6z"/></svg></button>
+      <button class="th-ctl" id="thPip" aria-pressed="false" hidden title="Mini player: a small window that stays on top (M)" aria-label="Mini player">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path class="pip-frame" d="M20 11V6a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h6"/><rect class="pip-win" x="13" y="13" width="9" height="7" rx="1"/></svg>
+      </button>
       <button class="th-ctl" id="thFull" title="Full screen (F)" aria-label="Full screen">
         <svg viewBox="0 0 24 24" id="thFullIcon"></svg>
       </button>
@@ -261,5 +269,6 @@
 <script src="/static/app.js"></script>
 <script src="/static/visualizer.js"></script>
 <script src="/static/theater.js"></script>
+<script src="/static/miniplayer.js"></script>
 </body>
 </html>

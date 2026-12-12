@@ -14,6 +14,22 @@ The notes of each GitHub release, and what MusicSync shows under "What's new"
 before updating, come from that version's section below. To add notes for the
 next release, start a new `## [x.y.z] - date` section at the top.
 
+## [1.2.0] - 2026-12-12
+
+### Added
+- **Mini player.** Pops the player out into a small window that stays on top of
+  everything, so you can control the music while using other sites or apps. It
+  shows the cover, artist and title, a seek bar, previous/play/next, repeat and
+  shuffle, and **keep on device**. Open it with the **Mini Player** button in the
+  player bar, the same button in Theater mode, or the **M** key. Click it again
+  (or close the small window) to close it.
+  - Drag the window wider for a compact side-by-side layout, or make it small to
+    show only the controls. MusicSync remembers its size.
+  - Keys inside it: Space play/pause, ← → previous/next.
+  - Works in Chrome and Edge (version 116 or newer). In other browsers the
+    button isn't shown. The music keeps playing in the MusicSync tab, so leave
+    that tab open; closing it closes the mini player too.
+
 ## [1.1.0] - 2026-12-12
 
 ### Added

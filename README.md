@@ -176,6 +176,24 @@ The colours and type follow the 2008 Zune brand guidelines:
 - **Dark mode** keeps the same rules on near-black (`#1C191A` and Pantone
   426C), with Cool Grey text and a lighter magenta for small text.
 
+## Mini player
+
+The **Mini Player** button in the player bar (also in Theater mode, or press
+**M**) pops the player out into a small window that stays on top of other
+windows, so you can skip songs or pause while using other sites or apps.
+
+- It shows the cover, artist and title, a seek bar, previous/play/next, repeat,
+  shuffle and **keep on device** (the same as the *Sync* tick).
+- Resize it as you like: tall shows a big cover, wide puts the cover beside the
+  controls, and very small shows only the controls. The size is remembered.
+- Keys inside it: Space play/pause, ← → previous/next.
+- Click the button again, press M, or close the small window to close it.
+- Needs **Chrome or Edge 116 or newer**; the button is hidden in other browsers.
+  The music keeps playing in the MusicSync tab, so leave that tab open (it can
+  be in the background). Closing the tab closes the mini player too.
+
+![The mini player at three sizes](docs/screenshots/mini-player.png)
+
 ## Theater mode
 
 A full-window player, for when the music is the point. Open it with the
@@ -191,10 +209,10 @@ right-click menu, or the **T** key.
   the *Sync* tick, so Auto-sync follows) and **show in library**.
 - Right: **up next**, with the playing song highlighted. Click a song to jump
   to it; the list button at the bottom right hides or shows it.
-- Bottom: progress (click to seek), repeat, shuffle, previous/play/next, full
-  screen, and volume.
-- Keys: Space play/pause, ← → previous/next, F full screen, Esc back to the
-  library.
+- Bottom: progress (click to seek), repeat, shuffle, previous/play/next,
+  mini player, full screen, and volume.
+- Keys: Space play/pause, ← → previous/next, M mini player, F full screen, Esc
+  back to the library.
 
 Album art comes from the songs' tags (MP3, M4A, FLAC, OGG, WMA, APE/WavPack),
 or a cover image in the album folder (`cover.jpg`, `folder.jpg`, `front.png`
