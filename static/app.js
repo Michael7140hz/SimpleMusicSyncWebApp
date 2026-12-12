@@ -1572,20 +1572,14 @@ function showUpdateInfo(u) {
   btn.classList.toggle("has-update", !!u.available);
   btn.title = u.available ? `MusicSync ${u.available.version} is available` : "About MusicSync and updates";
   $("#aboutTitle").textContent = `MusicSync ${u.current}`;
-  $("#aboutRepo").textContent = u.repo ? `Updates come from github.com/${u.repo}` : "";
+  $("#aboutRepo").textContent = u.source || "";
   $("#updateAutoCheck").checked = u.autoCheck;
   $("#updateAutoInstall").checked = u.autoInstall;
   $("#updateAutoInstallRow").hidden = !u.canInstall;
   $("#updateAutoCheck").disabled = $("#updateCheckBtn").disabled = !u.repo || u.state !== "idle";
-  const when = u.lastCheck ? ` Last checked ${new Date(u.lastCheck * 1000).toLocaleString()}.` : "";
-  let text;
-  if (u.state === "checking") text = "Checking for updates…";
-  else if (u.state === "downloading") text = `Downloading MusicSync ${u.available.version}… ${Math.round(u.progress * 100)}%`;
-  else if (u.state === "installing") text = `Installing MusicSync ${u.available.version}. Windows will ask for permission, then MusicSync restarts and this page reloads.`;
-  else if (u.available) text = `MusicSync ${u.available.version} is available. You have ${u.current}.`;
-  else if (u.error) text = u.error + when;
-  else if (!u.repo) text = "This copy doesn't know which GitHub repo it came from, so it can't check for updates.";
-  else text = (u.lastCheck ? "You have the latest version." : "Not checked yet.") + when;
+  // The wording comes from MusicSync itself, so it matches the tray icon's "Check for updates".
+  let text = u.summary || "";
+  if (u.state === "installing") text += " This page reloads by itself.";
   $("#updateText").textContent = text;
   const prog = $("#updateProgress");
   prog.hidden = u.state !== "downloading";
@@ -1628,7 +1622,7 @@ async function waitForNewVersion() {
 
 $("#versionBtn").addEventListener("click", () => { refreshUpdates(); $("#about").showModal(); });
 $("#updateCheckBtn").addEventListener("click", async () => {
-  showUpdateInfo({ ...updates.info, state: "checking" });
+  showUpdateInfo({ ...updates.info, state: "checking", summary: "Checking for updates…" });
   try { showUpdateInfo(await api.send("/api/update/check")); } catch (err) { message("Couldn't check for updates", err.message); }
 });
 for (const [id, key] of [["#updateAutoCheck", "autoCheck"], ["#updateAutoInstall", "autoInstall"]]) {
@@ -1643,7 +1637,7 @@ $("#updateInstallBtn").addEventListener("click", async () => {
   if (state.busy) { message("Wait a moment", "Let the current task finish, then install the update."); return; }
   try {
     await api.send("/api/update/install");
-    showUpdateInfo({ ...u, state: "downloading", progress: 0 });
+    showUpdateInfo({ ...u, state: "downloading", progress: 0, summary: `Downloading MusicSync ${u.available.version}… 0%` });
     player.pause();
     const poll = setInterval(refreshUpdates, 700);
     await waitForNewVersion();

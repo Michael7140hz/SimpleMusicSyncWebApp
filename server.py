@@ -47,7 +47,7 @@ if sys.stdout is None:          # started with pythonw.exe (tray mode)
 if sys.stderr is None:
     sys.stderr = open(os.devnull, "w")
 
-VERSION = "1.2.0"   # also add the changes to CHANGELOG.md
+VERSION = "1.2.1"   # also add the changes to CHANGELOG.md
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("MUSICSYNC_PORT", "8765"))
 IS_WIN = os.name == "nt"
@@ -1901,9 +1901,42 @@ class Updates:
     def auto_install(self) -> bool:
         return bool(S.settings.get("updateInstall", False))
 
+    def summary(self) -> str:
+        """What the update check found, in one place, so the About & updates window, the tray
+        icon's notice and the activity list all say the same thing."""
+        with self.lock:
+            state, avail, error, progress = self.state, self.available, self.error, self.progress
+        last = S.settings.get("updateLastCheck")
+        when = ""
+        if last:
+            d = time.localtime(last)
+            hour = d.tm_hour % 12 or 12
+            when = f" Last checked {time.strftime('%b', d)} {d.tm_mday}, {hour}:{d.tm_min:02d} {'PM' if d.tm_hour >= 12 else 'AM'}."
+        if not self.repo:
+            return "This copy doesn't know which GitHub repo it came from, so it can't check for updates."
+        if state == "checking":
+            return "Checking for updates…"
+        if state == "downloading" and avail:
+            return f"Downloading MusicSync {avail['version']}… {round(progress * 100)}%"
+        if state == "installing" and avail:
+            return (f"Installing MusicSync {avail['version']}. Windows will ask for permission, "
+                    "then MusicSync restarts.")
+        if avail:
+            return f"MusicSync {avail['version']} is available. You have {VERSION}."
+        if error:
+            return error + when
+        if last:
+            return f"You have the latest version ({VERSION}).{when}"
+        return f"Not checked yet. You have {VERSION}."
+
+    def source(self) -> str:
+        return f"Updates come from github.com/{self.repo}" if self.repo else ""
+
     def to_json(self) -> dict:
+        summary, source = self.summary(), self.source()
         with self.lock:
             return {
+                "summary": summary, "source": source,
                 "current": VERSION, "repo": self.repo, "canInstall": can_install_updates(),
                 "autoCheck": self.auto_check, "autoInstall": self.auto_install,
                 "lastCheck": S.settings.get("updateLastCheck"),
@@ -1947,11 +1980,12 @@ class Updates:
             S.settings["updateLastCheck"] = time.time()
             save_settings(S.settings)
             if news:
-                activity(f"MusicSync {found['version']} is available (you have {VERSION}). "
+                activity(f"MusicSync {found['version']} is available. You have {VERSION}. "
                          "Click the version number at the bottom right to see what's new.", "success")
-                tray_notify(f"MusicSync {found['version']} is available.")
+                if quiet:                      # a manual check from the tray says so itself
+                    tray_notify(f"MusicSync {found['version']} is available. You have {VERSION}.\n{self.source()}")
             elif not quiet:
-                activity(f"MusicSync {VERSION} is the latest version.")
+                activity(f"You have the latest version ({VERSION}).")
             log.info("Update check: latest release %s, this is %s", rel.get("tag_name"), VERSION)
         except urllib.error.HTTPError as e:
             msg = ("No releases found in the repo yet." if e.code == 404 else
@@ -2270,12 +2304,8 @@ def run_tray(server, url: str) -> None:
     def check_updates(icon, item):
         def run():
             UPDATES.check()
-            info = UPDATES.to_json()
-            if info["available"]:
-                tray_notify(f"MusicSync {info['available']['version']} is available. Open MusicSync and "
-                            "click the version number at the bottom right to update.")
-            else:
-                tray_notify(info["error"] or f"MusicSync {VERSION} is the latest version.")
+            # The same words as the About & updates window (click the version number in MusicSync).
+            tray_notify("\n".join(x for x in (UPDATES.summary(), UPDATES.source()) if x))
         threading.Thread(target=run, daemon=True).start()
 
     items.append(pystray.MenuItem("Check for updates", check_updates))

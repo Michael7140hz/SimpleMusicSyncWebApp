@@ -14,6 +14,14 @@ The notes of each GitHub release, and what MusicSync shows under "What's new"
 before updating, come from that version's section below. To add notes for the
 next release, start a new `## [x.y.z] - date` section at the top.
 
+## [1.2.1] - 2026-12-12
+
+### Fixed
+- **Check for updates** on the tray icon's menu now says the same as the About &
+  updates window (click the version number in MusicSync): the result, when it last
+  checked, and which GitHub repo updates come from. Before, each wrote its own
+  shorter message.
+
 ## [1.2.0] - 2026-12-12
 
 ### Added
