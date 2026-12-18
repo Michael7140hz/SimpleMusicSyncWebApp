@@ -14,6 +14,27 @@ The notes of each GitHub release, and what MusicSync shows under "What's new"
 before updating, come from that version's section below. To add notes for the
 next release, start a new `## [x.y.z] - date` section at the top.
 
+## [1.3.1] - 2026-12-18
+
+### Security
+- **Web pages elsewhere can no longer reach MusicSync.** Before, a website open in
+  your browser could point a hidden player or picture at MusicSync and play your
+  songs, show their covers or start conversions. MusicSync now answers only its own
+  page, refuses to be shown inside another site, and tells the browser to keep
+  its songs and covers to itself.
+- **Updates are only installed when their checksum matches.** A release that lists
+  no checksum for its installer, or one not on a secure link, is no longer
+  installed by MusicSync itself; it can still be downloaded from the release page.
+- Requires the fixed versions of its packages (Werkzeug 3.1.9, Pillow 13.0,
+  Jinja2 3.1.6, Flask 3.1.3). The installer is built from exact, hash-checked
+  versions that are checked for known vulnerabilities before each release.
+
+### Added
+- A software bill of materials (SBOM) is attached to each release, listing
+  everything the installer contains.
+- `SECURITY.md` (how to report a security problem) and `MAINTAINERS.md`.
+- A one-minute narrated highlights video at the top of the README.
+
 ## [1.3.0] - 2026-12-18
 
 ### Added

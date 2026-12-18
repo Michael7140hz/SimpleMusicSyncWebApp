@@ -49,7 +49,7 @@ if sys.stdout is None:          # started with pythonw.exe (tray mode)
 if sys.stderr is None:
     sys.stderr = open(os.devnull, "w")
 
-VERSION = "1.3.0"   # also add the changes to CHANGELOG.md
+VERSION = "1.3.1"   # also add the changes to CHANGELOG.md
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("MUSICSYNC_PORT", "8765"))
 IS_WIN = os.name == "nt"
@@ -1642,8 +1642,31 @@ def guard():
     host = (request.host or "").rsplit(":", 1)[0].strip("[]")
     if host not in ("127.0.0.1", "localhost"):
         abort(403)
-    if request.method != "GET" and request.headers.get("X-MusicSync") != "1":
+    # Browsers say where a request comes from. Anything a web page elsewhere (another site, or
+    # another program's page on localhost) asks for is refused, GETs included: an <audio> or <img>
+    # there could otherwise play songs, show covers or start conversions. Missing (MusicSync's own
+    # checks, older browsers) or "none" (typed, a bookmark, the tray) is fine.
+    if request.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
         abort(403)
+    if request.method != "GET":
+        if request.headers.get("X-MusicSync") != "1":
+            abort(403)
+        origin = request.headers.get("Origin")
+        if origin and origin.rstrip("/") != f"{request.scheme}://{request.host}":
+            abort(403)
+
+
+@app.after_request
+def security_headers(resp):
+    # The page is never shown inside another site's frame (clickjacking), nothing it serves is
+    # read by another site, and responses are taken as the type they say they are.
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("X-Frame-Options", "DENY")
+    resp.headers.setdefault("Content-Security-Policy",
+                            "frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'")
+    resp.headers.setdefault("Cross-Origin-Resource-Policy", "same-origin")
+    resp.headers.setdefault("Referrer-Policy", "no-referrer")
+    return resp
 
 
 @app.errorhandler(Exception)
@@ -2425,6 +2448,13 @@ class Updates:
         info = self.available
         if not info or not info.get("asset"):
             raise RuntimeError("That release has no installer attached. Download it from the release page instead.")
+        # Only an installer that GitHub vouches for is run: fetched over HTTPS (unless a test
+        # server stands in for GitHub) and matching the SHA-256 that GitHub lists for it.
+        if not info.get("sha256"):
+            raise RuntimeError("That release lists no checksum for its installer, so MusicSync won't "
+                               "install it by itself. Download it from the release page instead.")
+        if not info["asset"].lower().startswith("https://") and GITHUB_API == "https://api.github.com":
+            raise RuntimeError("That release's installer isn't on a secure (HTTPS) link, so it wasn't used.")
         folder = LOCAL_DIR / "updates"
         folder.mkdir(parents=True, exist_ok=True)
         out = folder / f"MusicSync-Setup-{info['version']}.exe"
@@ -2457,7 +2487,7 @@ class Updates:
     @staticmethod
     def _hash_ok(path: Path, info: dict) -> bool:
         if not info.get("sha256"):
-            return True                       # older GitHub releases list no checksum
+            return False                      # nothing to check it against: never trusted
         h = hashlib.sha256()
         with open(path, "rb") as f:
             while chunk := f.read(1 << 20):

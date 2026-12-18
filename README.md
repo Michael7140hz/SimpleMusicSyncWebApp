@@ -7,6 +7,18 @@ page, and copies/removes songs on your external drive. It only listens on
 
 What's changed in each version: [CHANGELOG.md](CHANGELOG.md).
 
+## Highlights video
+
+[![Play the one-minute MusicSync highlights, narrated](docs/video/highlights-cover.jpg)](docs/video/musicsync-highlights.mp4)
+
+<!-- To play the video right here on GitHub: edit README.md on github.com, drag
+     docs/video/musicsync-highlights.mp4 from your computer onto the blank line below,
+     wait for the upload link to appear, then delete the cover picture line above. -->
+
+A one-minute tour, narrated (click the picture to watch, with sound). Music: "Lofi Coffee Shop"
+by Alex Morgan, from [Pixabay](https://pixabay.com/music/lofi-lofi-coffee-shop-568150/) under the
+Pixabay Content License. Voice: Kokoro TTS (af_heart). The music isn't covered by MusicSync's GPL licence.
+
 ## Screenshots
 
 ![Song list with a device connected and a song playing](docs/screenshots/main-light.png)
@@ -480,7 +492,7 @@ succeeds. If the log says FFmpeg wasn't found, the reason is on the same
 line, and `converter-install.log` in the app folder shows what the install did.
 
 Note for the GitHub repo: the FFmpeg package
-(`wheels/imageio_ffmpeg-0.8.1-py3-none-win_amd64.whl`) is about 39 MB. GitHub's
+(`wheels/imageio_ffmpeg-0.8.2-py3-none-win_amd64.whl`) is about 39 MB. GitHub's
 website only accepts uploads up to 25 MB, so add it with GitHub Desktop or
 `git push` (which allow files up to 100 MB).
 
@@ -548,3 +560,10 @@ see each other's folders, ticks, settings or history:
 Caches and logs are in *Local* AppData because they're specific to the PC and
 can be large; settings are in the usual (Roaming) AppData. Both are inside
 each user's own profile.
+
+## Security
+
+MusicSync only answers this computer and its own page, and only installs updates whose
+checksum matches. To report a security problem privately, see [SECURITY.md](SECURITY.md).
+Each release comes with an SBOM (`MusicSync-x.y.z.sbom.cdx.json`) listing everything in
+the installer; who looks after the project is in [MAINTAINERS.md](MAINTAINERS.md).

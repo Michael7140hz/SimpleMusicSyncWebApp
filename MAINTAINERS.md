@@ -1,0 +1,91 @@
+# Maintainers
+
+| Maintainer | GitHub | Role |
+|---|---|---|
+| Michael | [@Michael7140hz](https://github.com/Michael7140hz) | Owner and lead maintainer: reviews and merges changes, publishes releases, handles security reports |
+
+Questions and bug reports go to the repo's
+[Issues](https://github.com/Michael7140hz/SimpleMusicSyncWebApp/issues). Security problems
+should be reported privately instead: see [SECURITY.md](SECURITY.md).
+
+## What maintainers look after
+
+- **Reviewing changes.** Every change goes through a pull request, including the
+  maintainer's own when practical. Check it runs from source (`start-console.bat`)
+  and that the installer build on GitHub passes, including its self-test.
+- **Releases.** See "Making a release" below. Installed copies update themselves
+  from the repo's latest release, so a release reaches users within a day.
+- **Dependencies.** Keep the pinned versions current and free of known
+  vulnerabilities (see "Dependencies").
+- **The changelog.** Every user-visible change gets a line in
+  [CHANGELOG.md](CHANGELOG.md) under the version it ships in.
+
+## Making a release
+
+1. Set `VERSION` at the top of `server.py`. Versions are
+   **major.minor.patch**: patch for fixes, minor for new features, major for
+   changes that need users to do something.
+2. Add a `## [x.y.z] - date` section at the top of `CHANGELOG.md`. It becomes the
+   release's notes on GitHub and the "what's new" text MusicSync shows before
+   updating.
+3. Commit, then create the release with the tag `vx.y.z` (Releases > Draft a new
+   release > Create new tag on publish). The tag must match `VERSION`.
+4. The **Build Windows installer** workflow builds and checks the program, then
+   attaches `MusicSync-Setup-x.y.z.exe` and its SBOM
+   (`MusicSync-x.y.z.sbom.cdx.json`) to the release, in about 5 minutes.
+5. Check the release page has both files. Installed copies offer the update
+   within a day, or at once with **Check now**.
+
+Details of the build are in [packaging/README.md](packaging/README.md).
+
+## Dependencies
+
+- `requirements.txt` and `requirements-convert.txt` give the minimum versions
+  for running from source. `packaging/requirements-lock.txt` pins the exact
+  versions the installer is built with, so every build of a version is the
+  same and its SBOM is exact.
+- The `wheels` folder holds the packages for installing offline (see
+  `get-packages.bat`). Refresh it when the pinned versions change.
+- The minimums in `requirements.txt` are the first versions without known
+  security problems (for example Werkzeug 3.1.9 and Pillow 13.0). Raise them
+  when a fix comes out.
+- **Updating the lock file.** It is hash-checked (`pip install
+  --require-hashes`), so it is regenerated rather than edited by hand, for
+  Windows and the Python the build uses:
+
+  ```
+  pip install uv
+  uv pip compile requirements.txt requirements-convert.txt packaging/requirements-build.txt ^
+     --python-platform x86_64-pc-windows-msvc --python-version 3.13 ^
+     --generate-hashes --no-header --annotation-style line -o packaging/requirements-lock.txt
+  ```
+
+  Add `--upgrade-package <name>` to move one package to its newest version.
+- **Dependabot** (`.github/dependabot.yml`) opens pull requests each week when
+  a package or a GitHub Action has a new version, and at once for a security
+  fix. Before merging one for a pip package, regenerate the lock file in the
+  same pull request.
+- The **Security check** workflow runs `pip-audit` on the lock file and CodeQL
+  on MusicSync's own Python and JavaScript, on every push, every pull request
+  and every Monday. It fails when a locked package has a known vulnerability;
+  CodeQL's findings are under the repo's Security tab. The installer build runs
+  `pip-audit` too and stops rather than ship a known-vulnerable package.
+- `sbom.cdx.json` at the top of the repo describes the current version: what's
+  bundled, with versions, licences and sources. Regenerate it after changing
+  dependencies: `python packaging/make_sbom.py` (in an environment with the
+  locked packages installed, after a build so it finds `ffmpeg.exe`). Each
+  release also gets its own SBOM from the build.
+
+## Licences
+
+MusicSync is GPL-3.0. Everything it bundles is compatible, and the SBOM lists
+each part's licence. One part needs care when distributing: **FFmpeg** (bundled
+as `ffmpeg.exe`) is a GPL-3.0 build from gyan.dev. Its source is linked from
+https://www.gyan.dev/ffmpeg/builds/, and that link must stay in the SBOM and
+README.
+
+## Becoming a maintainer
+
+Someone who has contributed for a while and wants to help can be added by the
+owner: add them to the table above in a pull request, and give them write
+access to the repo.

@@ -1,0 +1,20 @@
+# Dependabot opens a pull request when a package or GitHub Action MusicSync uses has a new
+# version, and right away when one has a security fix. For the pip packages, see
+# MAINTAINERS.md: packaging/requirements-lock.txt is regenerated in the same pull request.
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: "/"
+    schedule:
+      interval: weekly
+    groups:
+      python-packages:
+        patterns: ["*"]
+  - package-ecosystem: pip
+    directory: "/packaging"
+    schedule:
+      interval: weekly
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
