@@ -14,6 +14,38 @@ The notes of each GitHub release, and what MusicSync shows under "What's new"
 before updating, come from that version's section below. To add notes for the
 next release, start a new `## [x.y.z] - date` section at the top.
 
+## [1.3.0] - 2026-12-18
+
+### Added
+- **Device Settings** (in the device bar), saved on each device so they travel with it:
+  - **One folder, named Artist - Title**, as an alternative to the library's folders.
+    Live recordings end in "(live)", spotted from the title, album or genre.
+    A different recording with the same artist and title gets its album in
+    brackets ("Queen - Bohemian Rhapsody [Greatest Hits].mp3"), and songs already
+    on the device keep their names. Switching layouts moves and renames the songs
+    already there instead of copying them again, and removes emptied folders.
+  - **Playlists by genre, artist and album**, rebuilt at every sync. A song with
+    several genres or artists is in each of their playlists. "feat." artists
+    count too. Albums are in track order, and same-named albums by different
+    artists are kept apart. Playlists that end up empty are deleted; playlists
+    you made yourself are never touched.
+  - **Player presets** for where playlists go and how they point to songs:
+    SanDisk Clip Sport, Surfans F28 (HiBy) and Innioasis G3, or your own settings
+    for other players. The window shows an example song name and playlist line.
+- New statuses: **To rename** (a song that will be renamed or moved on the device)
+  and **To update** (a song changed in your library since it was copied, such as
+  new tags; the next sync copies it again). Auto-sync does both.
+
+### Changed
+- Each device now keeps a small record of the files MusicSync copied there (in a
+  hidden `.musicsync` folder). Songs renamed by a tag change are still recognised,
+  and **tag edits in your library now reach the device**. Before, they only did if
+  the file's size changed.
+- Tags with several values (artists, genres) are shown separated by "; ". After
+  updating, the first library scan reads the tags of songs whose artist contains
+  a comma again, once, so several artists can be told apart from names like
+  "Earth, Wind & Fire".
+
 ## [1.2.1] - 2026-12-12
 
 ### Fixed

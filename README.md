@@ -103,6 +103,9 @@ the browser.
   each file's format (MP3, FLAC, M4A, WMA…).
 - **Library / On device:** the switch next to the filter chooses what's
   listed (see [On device view](#on-device-view)).
+- **Device Settings…** chooses folders or one-folder *Artist - Title* names on
+  the device, and playlists by genre, artist and album (see [Device
+  settings](#device-settings-file-names-and-playlists)).
 - **Playing:** double-click a song or press Enter. Songs play one after
   another in the list's current sort and filter order. Keyboard media keys
   work too. The controls at the bottom left: **repeat** and **shuffle**
@@ -291,10 +294,89 @@ up on the next rescan.
 - A folder can't be inside another listed folder (its songs would be listed
   twice), and none can overlap the device folder.
 
+## Device settings: file names and playlists
+
+**Device Settings…** in the device bar sets how this device is filled. The
+settings are saved on the device itself (in a hidden `.musicsync` folder), so
+they go wherever the device goes, even to another PC. Nothing changes on the
+device until the next sync (Auto-sync does it a moment after you save).
+
+![Device settings](docs/screenshots/device-settings.png)
+
+### Song files
+
+- **Same folders as your library** (the default): `Artist\Album\01 Song.mp3`,
+  just as in your music folder.
+- **One folder, named Artist - Title:** every song directly in the device
+  folder, named from its tags, for players that sort by file name:
+  - `Queen - Bohemian Rhapsody.mp3`;
+  - live recordings end in `(live)`, spotted from the title ("(Live)",
+    "- Live"), the album ("Live at…", "Live in…", "Live Killers", "(Live)",
+    "Unplugged", "In Concert") or a genre of "Live". If the title already says
+    live, nothing is added. An album that starts with "Live" but isn't one
+    (Hole's *Live Through This*) is counted as live too;
+  - several artists are joined with commas: `Artist A, Artist B - Duet.mp3`;
+  - a different recording with the same artist and title (the album version
+    and the greatest-hits version, say) gets its album in brackets:
+    `Queen - Bohemian Rhapsody [Greatest Hits].mp3`. A song already on the
+    device keeps its name, so ticking more songs never renames ones that are
+    there;
+  - characters Windows doesn't allow are replaced (`AC/DC` → `AC-DC`), and very
+    long names are shortened.
+
+Switching layouts **moves and renames** the songs already on the device
+(instant: nothing is copied again) and removes the folders left empty. The
+*Status* column shows **To rename** until that sync. If you change a song's
+tags in your library later, its file on the device is renamed to match and
+updated (**To update**).
+
+A memory card formatted as FAT32 (most players) holds roughly 15,000–20,000
+files with names this long in one folder.
+
+### Playlists
+
+Tick **Make playlists on the device** for playlists by **genre**, **artist**
+and/or **album**, rebuilt at every sync from the ticked songs:
+
+- `Genre - Rock.m3u`, `Artist - Queen.m3u`, `Album - A Night at the Opera.m3u`.
+- A song with several genres or artists is in **each** of their playlists: a
+  song tagged *Rock; Pop; Emo* is in the Rock, Pop and Emo playlists, not in a
+  "Rock, Pop, Emo" one. Genres are split at `;` `,` `/` and `|`. Artists are
+  split only where the tag really holds several (and at "feat.", in the artist
+  or in the title: `Song (feat. Guest)` is in Guest's playlist too), so
+  *AC/DC* and *Earth, Wind & Fire* stay whole. "Rock" and "rock" are the same
+  playlist.
+- Album playlists are in track order. Two albums with the same name by
+  different artists are kept apart: `Album - Greatest Hits (Queen).m3u`.
+- Playlists that end up empty are deleted. Playlists you made yourself are
+  never touched.
+- **Leave out playlists with fewer than…** keeps a big library from getting
+  a playlist for every artist with one song.
+
+Where playlists go and how they point to songs differs between players, so
+pick yours under **Player**:
+
+| Player | Playlists go | On the player |
+|---|---|---|
+| SanDisk Clip Sport | next to the songs | Music or Card mode (not Folder mode) |
+| Surfans F28 (and other HiBy players) | `\playlist_data` at the top of the card, with paths like `..\Music\Song.mp3`; use the card's `Music` folder as the device folder | My music › My song list › Load playlist |
+| Innioasis G3 | next to the songs | Playlist tab › Import playlist (import again after a sync changes it); run Music scan after syncing |
+| Other player | wherever you set: next to the songs, a folder inside the device folder, or a folder from the top of the drive; `.m3u` or `.m3u8`; `\` or `/` in paths; optional UTF-8 marker | |
+
+The window shows an example song name and playlist line as you change things.
+These presets come from each player's manual and owners' reports; if a
+playlist shows up empty on yours, try **Other player** with the other path
+style, or send a note about what worked.
+
 ## How songs are matched on the device
 
 A song counts as on the device when a file in the device folder is that song:
 
+0. **MusicSync's own record:** each device keeps a list of the files MusicSync
+   copied there and which library file each came from (in its `.musicsync`
+   folder). That's how a song renamed after a tag change is still found, and
+   how MusicSync notices that a song changed in your library after it was
+   copied.
 1. **Same place:** a file with the same path (relative to its music folder;
    see above for clashes) and the same size. Most songs match this way, instantly.
 2. **Anywhere else:** files left over from step 1 are compared with your songs
@@ -316,8 +398,9 @@ Good to know:
 
 - If a song's tags are edited **on the device** (not in your music folder),
   its bytes change, so it no longer matches and looks like a different file.
-  Edits made in your music folder are fine: the next sync copies the new
-  version.
+  Edits made in your music folder are fine: the song shows **To update**, and
+  the next sync copies the new version over the old one (renaming it first,
+  with the one-folder layout).
 - A song from your library that turns up elsewhere on the device but isn't
   ticked (say, a copy you put in a backup folder yourself) is ticked rather
   than removed, and the activity history says so. This happens once per song

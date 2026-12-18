@@ -679,3 +679,27 @@ dialog.wide { width: min(980px, 96vw); }
   display: inline-flex; align-items: center; height: 28px; padding: 0 12px; margin-right: auto;
   color: var(--accent-text); font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .02em;
 }
+
+/* Device settings */
+#devset { width: min(640px, 94vw); }
+#devset fieldset { border: 1px solid var(--line); border-radius: 3px; margin: 0; padding: 10px 14px 12px; display: grid; gap: 8px; }
+#devset legend { padding: 0 6px; font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+#devset .radio { display: grid; grid-template-columns: auto 1fr; gap: 8px; align-items: start; cursor: pointer; }
+#devset .radio input { margin-top: 3px; accent-color: var(--accent); }
+#devset .radio b { font-weight: 700; }
+#devset .hint { margin: 0; }
+#devset .field { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+#devset .field input:not([type]), #devset .field input[type=number] { min-width: 0; }
+#devset #plFolder { flex: 1 1 220px; }
+#devset #plMin { width: 70px; }
+#devset .pl-kinds { display: flex; flex-wrap: wrap; gap: 6px 18px; }
+#devset .pl-custom { display: grid; gap: 8px; padding: 8px 0 2px 12px; border-left: 2px solid var(--line); }
+#devset .pl-custom[hidden] { display: none; }
+#plOpts { display: grid; gap: 8px; }
+#plOpts.off { opacity: .5; }
+.devset-preview { display: grid; gap: 4px; font-size: 12px; }
+.devset-preview:empty { display: none; }
+.devset-preview div { display: grid; grid-template-columns: minmax(110px, auto) 1fr; gap: 10px; align-items: baseline; }
+.devset-preview span { color: var(--muted); }
+.devset-preview code { overflow-wrap: anywhere; font-size: 12px; }
+.st-rename, .st-update { color: var(--accent-text); }

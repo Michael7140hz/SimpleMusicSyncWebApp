@@ -177,6 +177,8 @@ const STATUS = {
   copy: { label: "To copy", rank: 2 },
   on: { label: "On device", rank: 1 },
   remove: { label: "To remove", rank: 3 },
+  rename: { label: "To rename", rank: 1.5 },
+  update: { label: "To update", rank: 2.5 },
   other: { label: "Not in library", rank: 4 },
 };
 const byId = (id) => state.byId.get(id) || state.othersById.get(id);
@@ -192,7 +194,7 @@ function deviceWhere(t) {
 function statusOf(t) {
   if (t.other) return "other";
   if (!state.device) return "none";
-  if (t.selected && t.onDevice) return "on";
+  if (t.selected && t.onDevice) return t.update ? "update" : t.rename ? "rename" : "on";
   if (t.selected) return "copy";
   if (t.onDevice) return "remove";
   return "none";
@@ -351,7 +353,7 @@ function render() {
           : `<div class="c-check"><input type="checkbox" class="chk" ${t.selected ? "checked" : ""} aria-label="Keep ${esc(t.title)} on the device"></div>`;
       } else if (c.key === "status") {
         // Found somewhere other than its usual path on the device (moved or renamed there)?
-        const away = !t.other && t.onDevice && t.deviceRel && t.deviceRel.length;
+        const away = !t.other && !t.rename && t.onDevice && t.deviceRel && t.deviceRel.length;
         const tip = away ? esc(deviceWhere(t)) : "";
         html += `<div class="st-${st}${away ? " moved" : ""}"${tip ? ` title="${tip}"` : ""}>${STATUS[st].label}${away ? '<span class="moved-mark" aria-hidden="true">*</span>' : ""}</div>`;
       } else if (c.key === "title" && state.playErrors.has(t.id)) {
@@ -530,17 +532,25 @@ $("#filter").addEventListener("input", (e) => { state.filter = e.target.value; a
 // Summary / device info
 // =====================================================================
 function updateSummary() {
-  let checked = 0, copy = 0, remove = 0, bytes = 0;
+  let checked = 0, copy = 0, remove = 0, bytes = 0, rename = 0, update = 0;
   for (const t of state.tracks) {
     if (t.selected) checked++;
     const st = statusOf(t);
     if (st === "copy") { copy++; bytes += t.size; }
     else if (st === "remove") remove++;
+    else if (st === "rename") rename++;
+    else if (st === "update") update++;
   }
+  const playlists = !!(state.device && state.devicePending && state.devicePending.playlists);
+  const extra = [rename && `${rename.toLocaleString()} to rename`, update && `${update.toLocaleString()} to update`,
+    playlists && "playlists to update"].filter(Boolean);
   $("#syncSummary").textContent = state.device
-    ? `${copy.toLocaleString()} to copy (${fmtSize(bytes)}), ${remove.toLocaleString()} to remove`
+    ? `${copy.toLocaleString()} to copy (${fmtSize(bytes)}), ${remove.toLocaleString()} to remove` +
+      (extra.length ? `, ${extra.join(", ")}` : "")
     : `${checked.toLocaleString()} checked`;
-  $("#syncBtn").disabled = state.busy || !state.device || (copy === 0 && remove === 0);
+  state.otherPending = rename + update + (playlists ? 1 : 0);
+  $("#syncBtn").disabled = state.busy || !state.device || (copy === 0 && remove === 0 && !state.otherPending);
+  $("#deviceSettingsBtn").disabled = state.busy || !state.device;
   $("#dupesBtn").disabled = state.busy || !state.device;
   deviceChanged();
 }
@@ -613,8 +623,9 @@ $("#cancelBtn").addEventListener("click", () => api.send("/api/job/cancel").catc
 // Library
 // =====================================================================
 async function loadTracks() {
-  const { tracks, version } = await api.get("/api/tracks");
+  const { tracks, version, devicePending } = await api.get("/api/tracks");
   state.tracksVersion = version;
+  state.devicePending = devicePending;
   for (const t of tracks) t.selected = !!t.selected;   // saved ticks come from the library index
   state.tracks = tracks;
   state.byId = new Map(tracks.map((t) => [t.id, t]));
@@ -625,6 +636,7 @@ async function loadTracks() {
   if (!state.byId.has(state.anchor)) state.anchor = null;
   applyView();
   updateSummary();
+  autoSyncForPending();
 }
 
 // ---------------------------------------------------------------
@@ -760,15 +772,20 @@ function applyDevice(res) {
   const on = new Set(res.onDevice);
   const ticked = res.selected ? new Set(res.selected) : null;
   const where = res.deviceRel || {};
+  const renames = new Set(res.rename || []), updates = new Set(res.update || []);
   for (const t of state.tracks) {
     t.onDevice = on.has(t.id);
     t.deviceRel = where[t.id] || null;
+    t.rename = renames.has(t.id);
+    t.update = updates.has(t.id);
     if (ticked) t.selected = ticked.has(t.id);
   }
+  if ("pending" in res) state.devicePending = res.pending;
   updateDeviceInfo();
   updateSummary();
   render();
   deviceChanged({ reloadOthers: true });
+  autoSyncForPending();
 }
 
 function clearDeviceUi() {
@@ -809,7 +826,7 @@ $("#refreshDevice").addEventListener("click", async () => {
 $("#syncBtn").addEventListener("click", async () => {
   const copy = state.tracks.filter((t) => statusOf(t) === "copy").map((t) => t.id);
   const remove = state.tracks.filter((t) => statusOf(t) === "remove").map((t) => t.id);
-  if (!copy.length && !remove.length) return;
+  if (!copy.length && !remove.length && !state.otherPending) return;
 
   if (remove.length) {
     const ok = await message("Confirm sync",
@@ -857,8 +874,21 @@ async function runAutoSync() {
     }
   }
   if (holdRemovals) remove = [];
-  if (!copy.length && !remove.length) return;
+  if (!copy.length && !remove.length && !state.otherPending) return;
   await runSync(copy, remove, { auto: true });
+}
+
+/** Renames, updated songs and playlists also wait for a sync: auto-sync does them too. Once per
+    change, so something that keeps failing (a read-only card, say) isn't retried in a loop. */
+let lastPendingTried = "";
+function autoSyncForPending() {
+  const p = state.devicePending;
+  if (!state.device || !p) return;
+  const key = `${state.device.folder}|${p.renames}|${p.updates}|${p.playlists}|${state.tracksVersion}`;
+  if (!(p.renames || p.updates || p.playlists)) { lastPendingTried = ""; return; }
+  if (key === lastPendingTried) return;
+  lastPendingTried = key;
+  scheduleAutoSync();
 }
 
 $("#autoSync").checked = loadPref("musicsync.autosync", "on") === "on";
@@ -901,7 +931,7 @@ async function runSync(copy, remove, { auto = false } = {}) {
     try { applyDevice(await api.send("/api/device/refresh")); } catch { /* server still down */ }
     return;
   }
-  try { state.device = (await api.get("/api/state")).device; } catch { /* ignore */ }
+  try { applyDevice(await api.get("/api/device/status")); } catch { /* ignore */ }
   updateDeviceInfo(); updateSummary(); render(); refreshDrives();
   if (job && job.errors.length && !auto) {   // auto: already reported in the activity feed
     const list = job.errors.slice(0, 15).join("\n") + (job.errors.length > 15 ? `\n…and ${job.errors.length - 15} more.` : "");
@@ -1655,3 +1685,98 @@ $("#updateInstallBtn").addEventListener("click", async () => {
   } catch { /* shown on the next try */ }
   setInterval(() => { if (!$("#about").open) refreshUpdates(); }, 10 * 60 * 1000);
 })();
+
+// =====================================================================
+// Device settings: how songs are named on this device, and its playlists.
+// Saved on the device itself (in a hidden .musicsync folder), so they go
+// wherever the device goes. Nothing moves until the next sync.
+// =====================================================================
+const PLAYER_PRESETS = {
+  sandisk: { folder: "", ext: ".m3u", sep: "\\", bom: false,
+    hint: "Playlists go next to the songs, which is where the Clip Sport looks for them. On the player, open them in Music or Card mode (Folder mode doesn't show playlists)." },
+  surfans: { folder: "\\playlist_data", ext: ".m3u", sep: "\\", bom: false,
+    hint: "Playlists go in a playlist_data folder at the top of the card, with paths like ..\\Music\\Song.mp3, so the device folder should be the card's Music folder. On the player: My music › My song list › Load playlist." },
+  g3: { folder: "", ext: ".m3u", sep: "/", bom: false,
+    hint: "Playlists go next to the songs. On the player: Playlist tab › Import playlist, then pick the playlist file. Run Music scan after syncing, and import again after a sync changes a playlist." },
+  custom: { hint: "Choose where playlists go and how their paths are written. Your player's manual usually says." },
+};
+
+function devsetRead() {
+  const preset = $("#plPreset").value;
+  const custom = { folder: $("#plFolder").value.trim(), ext: $("#plExt").value, sep: $("#plSep").value, bom: $("#plBom").checked };
+  const p = preset === "custom" ? custom : { ...custom, ...PLAYER_PRESETS[preset] };
+  return {
+    layout: (document.querySelector("#devset input[name=layout]:checked") || {}).value || "folders",
+    playlists: {
+      enabled: $("#plOn").checked, genre: $("#plGenre").checked, artist: $("#plArtist").checked, album: $("#plAlbum").checked,
+      folder: p.folder, ext: p.ext, sep: p.sep, bom: p.bom, preset, minSongs: Math.max(1, +$("#plMin").value || 1),
+    },
+  };
+}
+
+function devsetShowOptions() {
+  const on = $("#plOn").checked;
+  $("#plOpts").classList.toggle("off", !on);
+  for (const el of $("#plOpts").querySelectorAll("input, select")) el.disabled = !on;
+  const preset = $("#plPreset").value;
+  $("#plPresetHint").textContent = PLAYER_PRESETS[preset].hint;
+  $("#plCustom").hidden = preset !== "custom";
+}
+
+let devsetPreviewTimer = 0;
+function devsetPreview() {
+  clearTimeout(devsetPreviewTimer);
+  devsetPreviewTimer = setTimeout(async () => {
+    const box = $("#devsetPreview");
+    try {
+      const p = await api.send("/api/device/preview", { settings: devsetRead() });
+      const rows = [];
+      if (p.song) rows.push(["A song", p.song]);
+      if (p.playlist) rows.push([`Playlist (${p.count.toLocaleString()} in all)`, p.playlist], ["…which lists it as", p.line || ""]);
+      else if ($("#plOn").checked) rows.push(["Playlists", "None yet: tick some songs first."]);
+      box.innerHTML = rows.map(([k, v]) => `<div><span>${esc(k)}</span><code>${esc(v)}</code></div>`).join("");
+    } catch { box.textContent = ""; }
+  }, 150);
+}
+
+$("#deviceSettingsBtn").addEventListener("click", () => {
+  if (!state.device) return;
+  const s = state.device.settings || { layout: "folders", playlists: {} };
+  const p = s.playlists || {};
+  for (const r of document.querySelectorAll("#devset input[name=layout]")) r.checked = r.value === s.layout;
+  $("#plOn").checked = !!p.enabled;
+  $("#plGenre").checked = p.genre !== false; $("#plArtist").checked = p.artist !== false; $("#plAlbum").checked = p.album !== false;
+  // Which player preset matches the saved settings (else "Other player" with the details).
+  const preset = p.preset && PLAYER_PRESETS[p.preset] ? p.preset
+    : (Object.keys(PLAYER_PRESETS).find((k) => k !== "custom" && ["folder", "ext", "sep", "bom"].every((f) => PLAYER_PRESETS[k][f] === p[f])) || (p.enabled ? "custom" : "sandisk"));
+  $("#plPreset").value = preset;
+  $("#plFolder").value = p.folder || ""; $("#plExt").value = p.ext || ".m3u"; $("#plSep").value = p.sep || "\\"; $("#plBom").checked = !!p.bom;
+  $("#plMin").value = p.minSongs || 1;
+  $("#devsetFor").textContent = `For ${state.device.folder}. These are saved on the device, so they go wherever it goes.`;
+  devsetShowOptions();
+  devsetPreview();
+  $("#devset").showModal();
+});
+$("#devset").addEventListener("change", () => { devsetShowOptions(); devsetPreview(); });
+$("#devset").addEventListener("input", (e) => { if (e.target.matches("#plFolder, #plMin")) devsetPreview(); });
+
+$("#devset").addEventListener("close", async () => {
+  if ($("#devset").returnValue !== "default") return;
+  const settings = devsetRead();
+  if (settings.playlists.enabled && !settings.playlists.genre && !settings.playlists.artist && !settings.playlists.album) {
+    settings.playlists.enabled = false;
+  }
+  let res;
+  try { res = await api.send("/api/device/settings", { settings }); }
+  catch (err) { message("Couldn't save the device settings", err.message); return; }
+  applyDevice(res);
+  const p = res.pending || {};
+  const work = [p.renames && `rename or move ${p.renames.toLocaleString()} song(s)`, p.updates && `update ${p.updates.toLocaleString()} song(s)`,
+    p.playlists && "update the playlists"].filter(Boolean);
+  if (!work.length) { note("Device settings saved."); return; }
+  if ($("#autoSync").checked) { note(`Device settings saved. Auto-sync will ${work.join(", ")}.`); return; }
+  const now = await message("Device settings saved",
+    `The next sync will ${work.join(", ")} on ${state.device.folder}. Renaming is quick: nothing is copied again.\n\nSync now?`,
+    { okLabel: "Sync now", cancel: true });
+  if (now) $("#syncBtn").click();
+});

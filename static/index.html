@@ -38,6 +38,7 @@
       <svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
     </button>
     <button id="browseDevice" title="Pick any folder as the copy destination">Choose folder…</button>
+    <button id="deviceSettingsBtn" disabled title="How songs are named on this device, and its playlists">Device Settings…</button>
     <span id="deviceInfo" class="device-info">No device chosen</span>
     <div class="device-actions">
       <span id="syncSummary" class="summary"></span>
@@ -230,6 +231,56 @@
     <div class="dlg-actions">
       <button value="cancel">Cancel</button>
       <button value="ok" class="primary" id="dupesOk">Remove from device</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="devset">
+  <form method="dialog" class="dlg">
+    <h2>Device settings</h2>
+    <p class="hint" id="devsetFor"></p>
+    <fieldset>
+      <legend>Song files</legend>
+      <label class="radio"><input type="radio" name="layout" value="folders">
+        <span><b>Same folders as your library</b><br><span class="hint">Artist\Album\01 Song.mp3, as in your music folder</span></span></label>
+      <label class="radio"><input type="radio" name="layout" value="flat">
+        <span><b>One folder, named Artist - Title</b><br><span class="hint">For players that sort by file name. Live recordings end in (live); different recordings with the same name get their album in [brackets].</span></span></label>
+    </fieldset>
+    <fieldset>
+      <legend>Playlists</legend>
+      <label class="check"><input type="checkbox" id="plOn"> Make playlists on the device, updated at every sync</label>
+      <div id="plOpts">
+        <div class="pl-kinds">
+          <label class="check"><input type="checkbox" id="plGenre"> By genre</label>
+          <label class="check"><input type="checkbox" id="plArtist"> By artist</label>
+          <label class="check"><input type="checkbox" id="plAlbum"> By album</label>
+        </div>
+        <p class="hint">A song with several genres or artists goes in each of their playlists.</p>
+        <label class="field">Player
+          <select id="plPreset">
+            <option value="sandisk">SanDisk Clip Sport</option>
+            <option value="surfans">Surfans F28 (and other HiBy players)</option>
+            <option value="g3">Innioasis G3</option>
+            <option value="custom">Other player</option>
+          </select>
+        </label>
+        <p class="hint" id="plPresetHint"></p>
+        <div id="plCustom" class="pl-custom">
+          <label class="field">Playlist folder
+            <input id="plFolder" placeholder="Leave empty: next to the songs" spellcheck="false">
+          </label>
+          <p class="hint">Empty: next to the songs. <code>Playlists</code>: inside the device folder. <code>\playlist_data</code>: from the top of the drive.</p>
+          <label class="field">File type <select id="plExt"><option value=".m3u">.m3u</option><option value=".m3u8">.m3u8</option></select></label>
+          <label class="field">Folders in paths <select id="plSep"><option value="\">Back slash  ..\Music\Song.mp3</option><option value="/">Slash  ../Music/Song.mp3</option></select></label>
+          <label class="check"><input type="checkbox" id="plBom"> Start files with a UTF-8 marker (if accented names show wrongly)</label>
+        </div>
+        <label class="field">Leave out playlists with fewer than <input type="number" id="plMin" min="1" max="1000" value="1"> song(s)</label>
+      </div>
+    </fieldset>
+    <div class="devset-preview" id="devsetPreview" aria-live="polite"></div>
+    <div class="dlg-actions">
+      <button value="cancel">Cancel</button>
+      <button class="primary" id="devsetSave" value="default">Save</button>
     </div>
   </form>
 </dialog>

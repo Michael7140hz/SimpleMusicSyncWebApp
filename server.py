@@ -19,6 +19,7 @@ import collections
 import faulthandler
 import hashlib
 import io
+import itertools
 import json
 import logging
 import logging.handlers
@@ -39,6 +40,7 @@ import webbrowser
 from pathlib import Path
 
 import mutagen
+import device_layout as layout
 from flask import Flask, abort, jsonify, request, send_file, send_from_directory
 from werkzeug.exceptions import HTTPException
 
@@ -47,7 +49,7 @@ if sys.stdout is None:          # started with pythonw.exe (tray mode)
 if sys.stderr is None:
     sys.stderr = open(os.devnull, "w")
 
-VERSION = "1.2.1"   # also add the changes to CHANGELOG.md
+VERSION = "1.3.0"   # also add the changes to CHANGELOG.md
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("MUSICSYNC_PORT", "8765"))
 IS_WIN = os.name == "nt"
@@ -60,6 +62,7 @@ RES_DIR = Path(getattr(sys, "_MEIPASS", APP_DIR))
 DATA_DIR = Path(os.environ.get("APPDATA") or Path.home() / ".config") / "MusicSync"
 LOCAL_DIR = Path(os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA") or Path.home() / ".cache") / "MusicSync"
 
+META_DIR = ".musicsync"     # on each device: its settings and the playlists MusicSync made
 EXTENSIONS = {".mp3", ".m4a", ".aac", ".wav", ".flac", ".ogg", ".opus", ".wma", ".aif", ".aiff",
               ".ape", ".wv", ".mpc", ".tta", ".dsf"}
 AUDIO_TYPES = {
@@ -210,7 +213,7 @@ def _first(tags, *keys) -> str:
                 x = str(x).strip()
                 if x and x.lower() not in seen:
                     seen.add(x.lower()); parts.append(x)
-            v = ", ".join(parts)
+            v = "; ".join(parts)             # several values (artists, genres): kept apart by "; "
         v = str(v).strip()
         if v:
             return v
@@ -263,6 +266,7 @@ def read_tags(path: str, size: int) -> dict:
 # modified time, tags and sync choice, so rescans only read new/changed files.
 # ---------------------------------------------------------------------------
 
+TAGS_VERSION = 2          # bump to have tags read again (see scan_library)
 TAG_FIELDS = ("title", "artist", "album", "genre", "year", "track", "duration", "bitrate", "sampleRate")
 DB_COLS = ("title", "artist", "album", "genre", "year", "track", "duration", "bitrate", "sample_rate")
 
@@ -563,7 +567,7 @@ def _trim_convert_cache() -> None:
 
 
 def public_track(t: dict) -> dict:
-    return {k: v for k, v in t.items() if k not in ("path", "qhash", "devrel", "root", "cachekey")}
+    return {k: v for k, v in t.items() if k not in ("path", "qhash", "devrel", "root", "cachekey", "folderrel", "mtime", "stale")}
 
 
 # ---------------------------------------------------------------------------
@@ -733,11 +737,80 @@ class Device:
         # Music files on the device that aren't any song in the music folders (see others()).
         self.other_ids: dict[str, int] = {}                 # relkey -> id (negative, stable while it runs)
         self.other_tags: dict[str, tuple] = {}              # relkey -> (size, mtime_ns, tags)
+        # This device's own settings and the playlists MusicSync made on it, kept on the device
+        # in .musicsync/device.json so they travel with it (see device_layout.DEFAULT_SETTINGS).
+        self.settings = layout.clean_settings(None)
+        self.made: dict[str, str] = {}                      # playlist path (from self.folder) -> content hash
+        # Which library file each device file was copied from, and that file's size and time
+        # then: device relkey -> {"rel", "src" (library path in its folder), "size", "mtime"}.
+        # Finds songs renamed by a tag change, and songs changed since they were copied.
+        self.manifest: dict[str, dict] = {}
+        self.manifest_dirty = False
+        self.load_meta()
+
+    # ---- settings kept on the device ----
+    @property
+    def meta_file(self) -> str:
+        return os.path.join(self.folder, META_DIR, "device.json")
+
+    def load_meta(self) -> None:
+        try:
+            with open(self.meta_file, encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            data = {}
+        self.settings = layout.clean_settings(data.get("settings"))
+        made = data.get("playlists")
+        self.made = {str(k): str(v) for k, v in made.items()} if isinstance(made, dict) else {}
+        files = data.get("files")
+        self.manifest = {}
+        if isinstance(files, list):
+            for e in files:
+                if isinstance(e, dict) and isinstance(e.get("rel"), str) and isinstance(e.get("src"), str):
+                    self.manifest[norm_rel(e["rel"])] = {"rel": e["rel"], "src": e["src"],
+                                                         "size": int(e.get("size") or 0), "mtime": int(e.get("mtime") or 0)}
+
+    def save_meta(self) -> None:
+        folder = os.path.dirname(self.meta_file)
+        os.makedirs(folder, exist_ok=True)
+        if IS_WIN:
+            try:                                  # hidden, so players' folder views skip it
+                import ctypes
+                ctypes.windll.kernel32.SetFileAttributesW(folder, 0x2)
+            except Exception:
+                pass
+        tmp = self.meta_file + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"app": "MusicSync", "version": VERSION, "settings": self.settings,
+                       "playlists": self.made, "files": list(self.manifest.values())},
+                      f, separators=(",", ":"), ensure_ascii=False)
+        os.replace(tmp, self.meta_file)
+        self.manifest_dirty = False
+
+    def save_meta_quietly(self) -> None:
+        try:
+            self.save_meta()
+        except OSError as e:
+            log.warning("Couldn't save %s: %r", self.meta_file, e)
+
+    def record(self, t: dict, rel: str) -> None:
+        """Notes that the device file at rel is song t, as its library file is now."""
+        self.manifest[norm_rel(rel)] = {"rel": rel, "src": t["folderrel"], "size": t["size"], "mtime": t.get("mtime", 0)}
+        self.manifest_dirty = True
+
+    def forget(self, rel: str) -> None:
+        if self.manifest.pop(norm_rel(rel), None) is not None:
+            self.manifest_dirty = True
+
+    @property
+    def flat(self) -> bool:
+        return self.settings["layout"] == "flat"
 
     def scan(self) -> None:
         files = {}
         if os.path.isdir(self.folder):
-            for dirpath, _dirs, names in os.walk(self.folder):
+            for dirpath, dirs, names in os.walk(self.folder):
+                dirs[:] = [d for d in dirs if d != META_DIR]
                 for name in names:
                     full = os.path.join(dirpath, name)
                     if name.endswith(PARTIAL):        # leftover from an interrupted copy
@@ -759,12 +832,43 @@ class Device:
         somewhere other than their usual path (moved or renamed)."""
         matches: dict[int, list[str]] = {}
         claimed = set()
-        for t in tracks:                                  # 1. same path, same size
-            k = norm_rel(t["devrel"])
+        flat = self.flat
+        # 0. Files MusicSync copied: the record says which library file each came from, even if
+        #    the song has been renamed since (a tag change) or changed (it then needs updating).
+        by_src = {norm_rel(t["folderrel"]): t for t in tracks}
+        for k, e in list(self.manifest.items()):
             f = self.files.get(k)
-            if f and f[1] == t["size"]:
-                matches[t["id"]] = [f[0]]
-                claimed.add(k)
+            if not f:
+                self.forget(e["rel"])                       # gone from the device
+                continue
+            t = by_src.get(norm_rel(e["src"]))
+            if t is None or f[1] != e["size"]:
+                continue                                    # not in the list now, or changed on the device
+            matches.setdefault(t["id"], []).append(f[0])
+            claimed.add(k)
+            if t["size"] != e["size"] or t.get("mtime") != e["mtime"]:
+                t["stale"] = True                           # the library file changed since it was copied
+        for t in tracks:
+            if t["id"] not in matches:
+                t["stale"] = False
+        for t in tracks:                                  # 1. the expected path, same size
+            if t["id"] in matches:
+                if not flat:
+                    t["devrel"] = t["folderrel"]
+                continue
+            if not flat:
+                t["devrel"] = t["folderrel"]
+                tries = [t["devrel"]]
+            else:
+                # Its flat names, or where the "same folders" layout put it (after switching).
+                tries = [*itertools.islice(layout.flat_candidates(t), 3), t["folderrel"]]
+            for rel in tries:
+                k = norm_rel(rel)
+                f = self.files.get(k)
+                if f and f[1] == t["size"] and k not in claimed:
+                    matches[t["id"]] = [f[0]]
+                    claimed.add(k)
+                    break
 
         leftovers: dict[int, list[str]] = {}             # 2. the rest, grouped by size
         for k, (rel, size, _mt) in self.files.items():
@@ -808,8 +912,130 @@ class Device:
                         moved += 1
             INDEX.set_fingerprints(new_lib)
             INDEX.set_device_fingerprints(self.key, new_dev)
+        if flat:
+            held = {norm_rel(r) for rels in matches.values() for r in rels}
+            others = {layout.name_key(rel) for k, (rel, _s, _m) in self.files.items() if k not in held}
+            layout.assign_flat_names(tracks, matches, others)
+        # Note the songs found by path or fingerprint, so a later tag change is followed too.
+        for t in tracks:
+            for rel in matches.get(t["id"], []):
+                if norm_rel(rel) not in self.manifest:
+                    self.record(t, rel)
         self.matches = matches
+        if self.manifest_dirty and os.path.isdir(self.folder):
+            self.save_meta_quietly()
         return moved
+
+    def updates(self, tracks: list[dict]) -> list[dict]:
+        """Ticked songs on the device whose library file changed after they were copied."""
+        return [t for t in tracks if t.get("stale") and t.get("selected") and t["id"] in self.matches]
+
+    # ---- renames (the flat layout, and switching back) ----
+    def made_names(self, t: dict) -> set:
+        """Names MusicSync itself may have given this song on a device."""
+        return {norm_rel(n) for n in itertools.islice(layout.flat_candidates(t), 3)} | {norm_rel(t["folderrel"])}
+
+    def renames(self, tracks: list[dict]) -> list[tuple[dict, str]]:
+        """(song, its device path now) for ticked songs on the device that need moving to their
+        name. Flat layout: every copy not at its name. Same-folders layout: only copies at a
+        flat name MusicSync gave them (after switching back); files you moved stay put."""
+        out = []
+        for t in tracks:
+            copies = self.matches.get(t["id"])
+            if not copies or not t.get("selected"):
+                continue
+            want = norm_rel(t["devrel"])
+            if any(norm_rel(c) == want for c in copies):
+                continue
+            if self.flat:
+                out.append((t, copies[0]))
+            else:
+                flat_names = {norm_rel(n) for n in itertools.islice(layout.flat_candidates(t), 3)}
+                src = next((c for c in copies if norm_rel(c) in flat_names), None)
+                if src:
+                    out.append((t, src))
+        return out
+
+    # ---- playlists ----
+    def volume_root(self) -> str:
+        drive, _ = os.path.splitdrive(self.folder)
+        if drive:
+            return drive + os.sep
+        d = self.folder
+        while not os.path.ismount(d) and os.path.dirname(d) != d:
+            d = os.path.dirname(d)
+        return d
+
+    def playlist_dir(self, settings=None) -> str:
+        folder = (settings or self.settings)["playlists"]["folder"]
+        if not folder:
+            return self.folder
+        rel = folder.lstrip("\\").replace("\\", os.sep)
+        base = self.volume_root() if folder.startswith("\\") else self.folder
+        return os.path.normpath(os.path.join(base, rel))
+
+    def desired_playlists(self, tracks: list[dict], settings=None) -> dict:
+        """{path from the device folder: file contents} for the ticked songs."""
+        settings = settings or self.settings
+        p = settings["playlists"]
+        if not p["enabled"]:
+            return {}
+        songs = [t for t in tracks if t.get("selected") and not t.get("other")]
+        pdir = self.playlist_dir(settings)
+        out = {}
+        for name, items in layout.build_playlists(songs, settings).items():
+            paths = [os.path.relpath(os.path.join(self.folder, t["devrel"]), pdir).replace(os.sep, p["sep"])
+                     for t in items]
+            out[os.path.relpath(os.path.join(pdir, name), self.folder)] = layout.playlist_text(items, paths, settings)
+        return out
+
+    def playlists_stale(self, tracks: list[dict]) -> bool:
+        want = self.desired_playlists(tracks)
+        if set(want) != set(self.made):
+            return True
+        return any(self.made[k] != layout.content_hash(v) or not os.path.isfile(os.path.join(self.folder, k))
+                   for k, v in want.items())
+
+    def write_playlists(self, tracks: list[dict]) -> tuple[int, int, list[str]]:
+        """Writes the playlists that changed, deletes ones MusicSync made that aren't wanted
+        any more (never anyone else's). Returns (written, deleted, problems)."""
+        songs = [t for t in tracks if t.get("onDevice")]          # only what really is there
+        want = self.desired_playlists(songs)
+        root = os.path.normcase(self.volume_root())
+        written = deleted = 0
+        problems = []
+        for rel, data in want.items():
+            path = os.path.join(self.folder, rel)
+            h = layout.content_hash(data)
+            if self.made.get(rel) == h and os.path.isfile(path):
+                continue
+            try:
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                tmp = path + PARTIAL
+                with open(tmp, "wb") as f:
+                    f.write(data)
+                os.replace(tmp, path)
+                self.made[rel] = h
+                written += 1
+            except OSError as e:
+                problems.append(f"Playlist {os.path.basename(path)}: {e.strerror or e}")
+        for rel in [r for r in self.made if r not in want]:
+            path = os.path.normpath(os.path.join(self.folder, rel))
+            if os.path.normcase(path).startswith(root):
+                try:
+                    if os.path.isfile(path):
+                        os.remove(path)
+                    deleted += 1
+                except OSError as e:
+                    problems.append(f"Playlist {os.path.basename(path)}: {e.strerror or e}")
+                    continue
+            del self.made[rel]
+        self.save_meta()
+        return written, deleted, problems
+
+    def pending(self, tracks: list[dict]) -> dict:
+        return {"renames": len(self.renames(tracks)), "updates": len(self.updates(tracks)),
+                "playlists": self.playlists_stale(tracks)}
 
     def has(self, t: dict) -> bool:
         return t["id"] in self.matches
@@ -858,7 +1084,7 @@ class Device:
             d = os.path.dirname(d)
 
     def to_json(self) -> dict:
-        return {"folder": self.folder, "space": disk_space(self.folder)}
+        return {"folder": self.folder, "space": disk_space(self.folder), "settings": self.settings}
 
 
 # ---------------------------------------------------------------------------
@@ -994,12 +1220,14 @@ def make_track(folder: str, row: dict) -> dict:
     t = {k: row[k] for k in ("id", "rel", "size", *TAG_FIELDS)}
     t["path"] = os.path.join(folder, row["rel"])
     t["devrel"] = row["rel"]                     # where it goes on the device (see publish_library)
+    t["folderrel"] = row["rel"]                  # ...with the "same folders" layout (see Device.match)
     t["folder"] = None
     t["root"] = folder
     t["selected"] = row.get("selected")
     t["onDevice"] = False
     t["deviceRel"] = None
     t["qhash"] = row.get("qhash")
+    t["mtime"] = row.get("mtime_ns") or 0         # to notice when the file changed after it was copied
     return t
 
 
@@ -1012,13 +1240,18 @@ def apply_device(device) -> int:
     Returns how many were ticked that way."""
     protect = []
     already = INDEX.protected(device.key) if device else set()
+    to_rename = {t["id"] for t, _src in device.renames(S.tracks)} if device else set()
     for t in S.tracks:
         copies = device.copies(t) if device else []
         t["onDevice"] = bool(copies)
         away = [c for c in copies if norm_rel(c) != norm_rel(t["devrel"])]
         # Only worth showing when it's somewhere other than the usual path, or there's more than one.
         t["deviceRel"] = copies if (len(copies) > 1 or away) else None
-        if away and len(away) == len(copies) and t["selected"] is False and t["id"] not in already:
+        t["rename"] = t["id"] in to_rename
+        t["update"] = bool(t.get("stale") and t["selected"] and copies)
+        # Copies at a name MusicSync gives songs (either layout) were put there by MusicSync.
+        strays = [c for c in away if norm_rel(c) not in device.made_names(t)] if away else []
+        if strays and len(strays) == len(copies) and t["selected"] is False and t["id"] not in already:
             t["selected"] = True
             protect.append((t["id"], True))
     INDEX.set_selected(protect)
@@ -1069,6 +1302,7 @@ def publish_library(roots: list[str], recursive: bool, rows_by_root: list) -> No
                     break
                 n += 1
         taken.add(k)
+        t["folderrel"] = t["devrel"]
     tracks.sort(key=lambda t: t["rel"].lower())
     moved = device.match(tracks) if device else 0        # may read files: done outside the lock
     with S.lock:
@@ -1088,6 +1322,8 @@ def publish_library(roots: list[str], recursive: bool, rows_by_root: list) -> No
 
 def report_moved(device, moved: int) -> None:
     """Mentions songs found away from their usual path, once (not on every rescan)."""
+    if device and device.flat:
+        moved = 0                    # flat layout: they're simply renamed at the next sync
     if device and moved and moved != getattr(device, "reported_moved", 0):
         activity(f"Found {moved:,} song(s) elsewhere on {device.folder} (moved or renamed there); "
                  "they count as on the device.")
@@ -1133,7 +1369,10 @@ def scan_library(job: Job, roots: list[str], recursive: bool) -> None:
             relkey = norm_rel(rel)
             seen.add(relkey)
             c = cached[root].get(relkey)
-            if not c or c["size"] != size or c["mtime_ns"] != mtime_ns or c["rel"] != rel:
+            # Versions before 1.3 joined several artists with ", ", which can't be told apart from a
+            # name like "Earth, Wind & Fire": read those songs' tags again, once.
+            reread = TAGS_VERSION > S.settings.get("tagsVersion", 1) and c and ", " in (c["artist"] or "")
+            if not c or c["size"] != size or c["mtime_ns"] != mtime_ns or c["rel"] != rel or reread:
                 upserts.append({"path": path, "rel": rel, "relkey": relkey, "size": size, "mtime_ns": mtime_ns,
                                 "library": keys[root], "changed": c is not None})
         for k, c in cached[root].items():
@@ -1178,6 +1417,7 @@ def scan_library(job: Job, roots: list[str], recursive: bool) -> None:
         publish_library(available, recursive, [(r, INDEX.load(keys[r]).values()) for r in available])
     with S.lock:
         S.libraries, S.recursive = list(roots), recursive   # keep unreachable folders in the list
+        S.settings["tagsVersion"] = TAGS_VERSION
         S.save()
 
     new = sum(1 for u in upserts if not u["changed"])
@@ -1205,6 +1445,7 @@ def run_sync(job: Job, device: Device, to_copy: list, to_remove: list) -> None:
                     os.chmod(dest, stat.S_IWRITE)
                     os.remove(dest)
                 device.files.pop(norm_rel(rel), None)
+                device.forget(rel)
                 device.remove_empty_dirs(os.path.dirname(dest))
             device.matches.pop(t["id"], None)
             t["onDevice"] = False
@@ -1216,7 +1457,17 @@ def run_sync(job: Job, device: Device, to_copy: list, to_remove: list) -> None:
             log.warning("Remove failed for %s: %r", rels, e)
         job.done += 1
 
-    for t in to_copy:
+    # Songs that need a new name or place on the device: moved, not copied again.
+    with S.lock:
+        renames = device.renames(list(S.tracks))
+    renamed = rename_on_device(job, device, renames)
+
+    # Songs changed in the library since they were copied (new tags, say): copied again, over
+    # the old copy (now at its new name).
+    with S.lock:
+        updates = device.updates(list(S.tracks))
+    job.total += len(updates)
+    for t in updates + to_copy:
         if job.cancel.is_set():
             raise Cancelled()
         dest = device.dest(t)
@@ -1233,7 +1484,10 @@ def run_sync(job: Job, device: Device, to_copy: list, to_remove: list) -> None:
             os.replace(tmp, dest)
             st = os.stat(dest)
             device.files[norm_rel(t["devrel"])] = (t["devrel"], st.st_size, st.st_mtime_ns)
-            device.matches[t["id"]] = [t["devrel"]]
+            device.matches[t["id"]] = [t["devrel"]] + [c for c in device.matches.get(t["id"], [])
+                                                       if norm_rel(c) != norm_rel(t["devrel"])]
+            device.record(t, t["devrel"])
+            t["stale"] = False
             INDEX.add_protected(device.key, [t["id"]])   # put there by you: an untick always removes it
             t["onDevice"] = True
             t["deviceRel"] = None
@@ -1247,9 +1501,83 @@ def run_sync(job: Job, device: Device, to_copy: list, to_remove: list) -> None:
             log.warning("Copy failed for %s: %r", dest, e)
         job.done += 1
 
-    copied = len(to_copy) - sum(1 for e in job.errors if e.startswith("Copy "))
+    copy_errors = sum(1 for e in job.errors if e.startswith("Copy "))
+    copied = len(to_copy) + len(updates) - copy_errors
     removed = len(to_remove) - sum(1 for e in job.errors if e.startswith("Remove "))
-    job.message = f"Synced to {device.folder}: {copied:,} copied, {removed:,} removed."
+    parts = [f"{max(0, copied - len(updates)):,} copied", f"{removed:,} removed"]
+    if updates:
+        parts.append(f"{len(updates):,} updated")
+    if renamed:
+        parts.append(f"{renamed:,} renamed")
+
+    # Playlists: rebuilt from what's on the device now.
+    if device.settings["playlists"]["enabled"] or device.made:
+        job.message = "Updating playlists…"
+        with S.lock:
+            tracks = list(S.tracks)
+        written, deleted, problems = device.write_playlists(tracks)
+        job.errors += problems
+        if written or deleted:
+            parts.append(f"{written:,} playlist(s) updated" + (f", {deleted:,} removed" if deleted else ""))
+    if device.manifest_dirty:
+        device.save_meta_quietly()
+    with S.lock:
+        apply_device(device)
+    job.message = f"Synced to {device.folder}: {', '.join(parts)}."
+
+
+def rename_on_device(job: Job, device: Device, renames: list) -> int:
+    """Moves songs to their name on the device (same drive, so it's instant). A name still
+    held by another song that's moving too is freed first, via a temporary name."""
+    if not renames:
+        return 0
+    job.message = f"Renaming {len(renames):,} song(s) on the device…"
+    moving_from = {norm_rel(src) for _t, src in renames}
+    later, done = [], 0
+
+    def relocate(t, old_rel, new_rel):
+        """Moves one file and keeps the device's list of files and songs up to date."""
+        old_abs, new_abs = os.path.join(device.folder, old_rel), os.path.join(device.folder, new_rel)
+        os.makedirs(os.path.dirname(new_abs), exist_ok=True)
+        os.rename(old_abs, new_abs)                        # never overwrites: fails if the name is taken
+        st = os.stat(new_abs)
+        device.files.pop(norm_rel(old_rel), None)
+        device.files[norm_rel(new_rel)] = (new_rel, st.st_size, st.st_mtime_ns)
+        device.matches[t["id"]] = [new_rel if norm_rel(c) == norm_rel(old_rel) else c
+                                   for c in device.matches.get(t["id"], [])]
+        entry = device.manifest.pop(norm_rel(old_rel), None)
+        if entry:
+            device.manifest[norm_rel(new_rel)] = {**entry, "rel": new_rel}
+            device.manifest_dirty = True
+        device.remove_empty_dirs(os.path.dirname(old_abs))
+
+    for t, src in renames:
+        if job.cancel.is_set():
+            raise Cancelled()
+        try:
+            if os.path.exists(device.dest(t)) and norm_rel(t["devrel"]) in moving_from:
+                # Its new name is another moving song's old name: step aside first.
+                tmp_rel = f".msync-rename-{t['id']}{os.path.splitext(src)[1]}"
+                relocate(t, src, tmp_rel)
+                later.append((t, src, tmp_rel))
+            else:
+                relocate(t, src, t["devrel"])
+                done += 1
+                job.events.append([t["id"], True])
+        except OSError as e:
+            job.errors.append(f"Rename {os.path.basename(src)}: {e.strerror or e}")
+            log.warning("Rename failed for %s -> %s: %r", src, t["devrel"], e)
+    for t, src, tmp_rel in later:
+        try:
+            relocate(t, tmp_rel, t["devrel"])
+            done += 1
+            job.events.append([t["id"], True])
+        except OSError as e:
+            job.errors.append(f"Rename {os.path.basename(src)}: {e.strerror or e}")
+            log.warning("Rename failed for %s -> %s: %r", tmp_rel, t["devrel"], e)
+    with S.lock:
+        apply_device(device)
+    return done
 
 
 def _try_remove(p: str) -> None:
@@ -1386,7 +1714,8 @@ def get_state():
 @app.get("/api/tracks")
 def get_tracks():
     with S.lock:
-        return jsonify({"tracks": [public_track(t) for t in S.tracks], "version": S.tracks_version})
+        return jsonify({"tracks": [public_track(t) for t in S.tracks], "version": S.tracks_version,
+                        "devicePending": S.device.pending(S.tracks) if S.device else None})
 
 
 @app.post("/api/library")
@@ -1437,7 +1766,91 @@ def _device_response():
             "onDevice": [t["id"] for t in S.tracks if t["onDevice"]],
             "deviceRel": {t["id"]: t["deviceRel"] for t in S.tracks if t["deviceRel"]},
             "selected": [t["id"] for t in S.tracks if t["selected"]],
+            "rename": [t["id"] for t in S.tracks if t.get("rename")],
+            "update": [t["id"] for t in S.tracks if t.get("update")],
+            "pending": S.device.pending(S.tracks) if S.device else None,
         })
+
+
+@app.get("/api/device/status")
+def device_status():
+    return _device_response()
+
+
+def _settings_from(body) -> dict:
+    return layout.clean_settings(body.get("settings") if isinstance(body, dict) else None)
+
+
+@app.post("/api/device/preview")
+def device_preview():
+    """Examples for the device settings window: a song's name, and a playlist line."""
+    body = request.get_json(silent=True) or {}
+    settings = _settings_from(body)
+    with S.lock:
+        device = S.device
+        tracks = [dict(t) for t in S.tracks]            # copies: names are worked out for a preview
+    if not device:
+        return error("Choose a device first.")
+    sample = next((t for t in tracks if t.get("selected") and t.get("genre")), None) or \
+        next((t for t in tracks if t.get("selected")), None) or (tracks[0] if tracks else None)
+    if settings["layout"] == "flat":
+        layout.assign_flat_names(tracks, {}, set())
+    else:
+        for t in tracks:
+            t["devrel"] = t["folderrel"]
+    out = {"folder": device.folder, "song": None, "playlist": None, "line": None, "count": 0}
+    if sample:
+        sample = next(t for t in tracks if t["id"] == sample["id"])
+        out["song"] = os.path.join(device.folder, sample["devrel"])
+    if settings["playlists"]["enabled"]:
+        want = device.desired_playlists(tracks, settings)
+        out["count"] = len(want)
+        pick = None
+        if sample:
+            for rel, data in want.items():
+                if os.path.basename(sample["devrel"]).encode("utf-8") in data:
+                    pick = rel
+                    break
+        pick = pick or next(iter(want), None)
+        if pick:
+            text = want[pick].decode("utf-8-sig").splitlines()
+            out["playlist"] = os.path.normpath(os.path.join(device.folder, pick))
+            out["line"] = next((ln for ln in text[1:] if not ln.startswith("#")), None)
+            if sample:
+                name = os.path.basename(sample["devrel"])
+                out["line"] = next((ln for ln in text if ln.endswith(name.replace(os.sep, settings["playlists"]["sep"]))), out["line"])
+    return jsonify(out)
+
+
+@app.post("/api/device/settings")
+def device_settings():
+    """Saves this device's layout and playlist settings (on the device), and works out
+    what that changes. Nothing moves until the next sync."""
+    body = request.get_json(silent=True) or {}
+    settings = _settings_from(body)
+    with S.lock:
+        if S.job and S.job.running:
+            return error("Wait for the current task to finish.", 409)
+        device, tracks = S.device, list(S.tracks)
+    if not device:
+        return error("Choose a device first.")
+    before = device.settings
+    device.settings = settings
+    try:
+        device.save_meta()
+    except OSError as e:
+        device.settings = before
+        return error(f"Couldn't save the settings on the device: {e.strerror or e}")
+    moved = device.match(tracks)
+    with S.lock:
+        if S.device is device:
+            apply_device(device)
+    if before["layout"] != settings["layout"]:
+        activity(f"{device.folder}: songs will be " + ("named Artist - Title in one folder"
+                 if settings["layout"] == "flat" else "kept in the same folders as your library")
+                 + " from the next sync.")
+    report_moved(device, moved)
+    return _device_response()
 
 
 @app.post("/api/device")
@@ -1614,7 +2027,9 @@ def sync():
         by_id = S.by_id
         to_copy = [by_id[i] for i in body.get("copy", []) if i in by_id and not by_id[i]["onDevice"]]
         to_remove = [by_id[i] for i in body.get("remove", []) if i in by_id and by_id[i]["onDevice"]]
-    if not to_copy and not to_remove:
+    with S.lock:
+        pending = device.pending(S.tracks)
+    if not to_copy and not to_remove and not pending["renames"] and not pending["playlists"]:
         return error("Nothing to sync.")
 
     needed = sum(t["size"] for t in to_copy) - sum(t["size"] for t in to_remove)
