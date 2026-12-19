@@ -34,6 +34,7 @@ import sys
 import threading
 import time
 import traceback
+import unicodedata
 import urllib.error
 import urllib.request
 import webbrowser
@@ -49,18 +50,47 @@ if sys.stdout is None:          # started with pythonw.exe (tray mode)
 if sys.stderr is None:
     sys.stderr = open(os.devnull, "w")
 
-VERSION = "1.3.1"   # also add the changes to CHANGELOG.md
+VERSION = "1.4.0"   # also add the changes to CHANGELOG.md
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("MUSICSYNC_PORT", "8765"))
 IS_WIN = os.name == "nt"
+IS_MAC = sys.platform == "darwin"
 # Packaged as MusicSync.exe (PyInstaller)? Then the program files are in the install folder,
 # and the web page etc. in its _internal subfolder.
 FROZEN = bool(getattr(sys, "frozen", False))
 APP_DIR = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
 RES_DIR = Path(getattr(sys, "_MEIPASS", APP_DIR))
 # Per-user folders. Nothing is ever written to the program's own folder.
-DATA_DIR = Path(os.environ.get("APPDATA") or Path.home() / ".config") / "MusicSync"
-LOCAL_DIR = Path(os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA") or Path.home() / ".cache") / "MusicSync"
+#   Windows: %APPDATA%\MusicSync (settings, library index) and %LOCALAPPDATA%\MusicSync (log, cache)
+#   Linux:   ~/.config/MusicSync and ~/.cache/MusicSync (or $XDG_CONFIG_HOME / $XDG_CACHE_HOME)
+#   macOS:   ~/Library/Application Support/MusicSync and ~/Library/Caches/MusicSync
+# APPDATA / LOCALAPPDATA, when set, win everywhere (handy for testing with a throwaway profile).
+if os.environ.get("APPDATA") or IS_WIN:
+    _CONFIG = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
+    _CACHE = Path(os.environ.get("LOCALAPPDATA") or _CONFIG)
+elif IS_MAC:
+    _CONFIG = Path.home() / "Library" / "Application Support"
+    _CACHE = Path.home() / "Library" / "Caches"
+else:
+    _CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    _CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+DATA_DIR = _CONFIG / "MusicSync"
+LOCAL_DIR = _CACHE / "MusicSync"
+
+
+def _build_info() -> dict:
+    """build_info.json, written when MusicSync is packaged: the repo it came from, and on Linux
+    "package": "deb" for a copy installed from the .deb."""
+    try:
+        return json.loads((RES_DIR / "build_info.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+BUILD_INFO = _build_info()
+# Installed from the .deb (Ubuntu, Linux Mint, Pop!_OS...): it can update itself and start at login.
+DEB = not IS_WIN and BUILD_INFO.get("package") == "deb"
+INSTALLED = (FROZEN and IS_WIN) or DEB
 
 META_DIR = ".musicsync"     # on each device: its settings and the playlists MusicSync made
 EXTENSIONS = {".mp3", ".m4a", ".aac", ".wav", ".flac", ".ogg", ".opus", ".wma", ".aif", ".aiff",
@@ -163,7 +193,11 @@ def save_settings(data: dict) -> None:
 # ---------------------------------------------------------------------------
 
 def norm_rel(rel: str) -> str:
-    return os.path.normcase(os.path.normpath(rel))
+    """A path on the device, as its file system sees it. Players use FAT32 or exFAT, which ignore
+    case ("Song.mp3" and "song.mp3" are one file), on Linux and macOS as much as on Windows."""
+    if IS_WIN:
+        return os.path.normcase(os.path.normpath(rel))
+    return unicodedata.normalize("NFC", os.path.normpath(rel)).lower()
 
 
 def paths_overlap(a: str, b: str) -> bool:
@@ -433,13 +467,13 @@ FFMPEG_PROBLEM = ""
 
 
 def find_ffmpeg():
-    """FFmpeg bundled with MusicSync.exe, from the imageio-ffmpeg package, an ffmpeg.exe in the
-    app folder, or on PATH."""
+    """FFmpeg bundled with MusicSync.exe or the .deb, from the imageio-ffmpeg package, an ffmpeg
+    in the app folder, or on PATH."""
     global FFMPEG_PROBLEM
     problems = []
     name = "ffmpeg.exe" if IS_WIN else "ffmpeg"
     for bundled in (RES_DIR / name, RES_DIR / "ffmpeg" / name):
-        if FROZEN and bundled.is_file():
+        if (FROZEN or DEB) and bundled.is_file():     # MusicSync.exe's, or the .deb's
             return str(bundled)
     try:
         import imageio_ffmpeg
@@ -2260,8 +2294,8 @@ def restore_last_session():
 
 
 def show_message(text: str, ask: bool = False) -> bool:
-    """A Windows message box (tray mode has no console to print to). With ask=True,
-    shows Yes/No and returns True for Yes."""
+    """A message box (tray mode has no console to print to): Windows' own, or on Linux zenity or
+    kdialog, which the usual desktops have. With ask=True, shows Yes/No and returns True for Yes."""
     log.info("Message: %s", text)
     if IS_WIN:
         try:
@@ -2269,6 +2303,19 @@ def show_message(text: str, ask: bool = False) -> bool:
             MB_YESNO, MB_ICONWARNING, MB_ICONINFO, MB_TOPMOST = 0x4, 0x30, 0x40, 0x40000
             flags = (MB_YESNO | MB_ICONWARNING if ask else MB_ICONINFO) | MB_TOPMOST
             return ctypes.windll.user32.MessageBoxW(None, text, "MusicSync", flags) == 6  # IDYES
+        except Exception:
+            pass
+    elif os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
+        try:
+            if shutil.which("zenity"):
+                cmd = ["zenity", "--question" if ask else "--info", "--title=MusicSync", "--no-markup",
+                       "--width=440", f"--text={text}"]
+            elif shutil.which("kdialog"):
+                cmd = ["kdialog", "--title", "MusicSync", "--yesno" if ask else "--msgbox", text]
+            else:
+                cmd = None
+            if cmd:
+                return subprocess.run(cmd, timeout=3600).returncode == 0
         except Exception:
             pass
     print(text)
@@ -2284,6 +2331,8 @@ def show_message(text: str, ask: bool = False) -> bool:
 UPDATE_INTERVAL = 24 * 3600            # automatic checks: once a day
 GITHUB_API = os.environ.get("MUSICSYNC_GITHUB_API", "https://api.github.com")   # changeable for testing
 INSTALLER_NAME = re.compile(r"^MusicSync-Setup-[0-9.]+\.exe$", re.I)
+DEB_NAME = re.compile(r"^musicsync_[0-9.]+_amd64\.deb$")
+DEB_HELPER = "/opt/musicsync/update-helper"     # root-owned, from the .deb; run through pkexec
 _stop_hooks: list = []                  # how to quit this run (set by main / run_tray)
 
 
@@ -2302,13 +2351,7 @@ def update_repo():
     (build_info.json, written by packaging/prepare.py), else the source folder's git remote."""
     if os.environ.get("MUSICSYNC_UPDATE_REPO"):
         return os.environ["MUSICSYNC_UPDATE_REPO"].strip() or None
-    try:
-        repo = json.loads((RES_DIR / "build_info.json").read_text(encoding="utf-8")).get("repo")
-        if repo:
-            return repo
-    except (OSError, ValueError):
-        pass
-    return git_remote_repo(APP_DIR)
+    return BUILD_INFO.get("repo") or git_remote_repo(APP_DIR)
 
 
 def version_tuple(v: str):
@@ -2317,7 +2360,19 @@ def version_tuple(v: str):
 
 
 def can_install_updates() -> bool:
-    return FROZEN and IS_WIN
+    """The installed version updates itself: on Windows by running the new installer, on Linux by
+    installing the new .deb (after asking for an administrator's password, as apt does)."""
+    if IS_WIN:
+        return FROZEN
+    return DEB and os.path.isfile(DEB_HELPER) and bool(shutil.which("pkexec"))
+
+
+def update_asset_name():
+    return DEB_NAME if DEB else INSTALLER_NAME
+
+
+def update_file_name(version: str) -> str:
+    return f"musicsync_{version}_amd64.deb" if DEB else f"MusicSync-Setup-{version}.exe"
 
 
 class Updates:
@@ -2402,7 +2457,8 @@ class Updates:
             latest = version_tuple(rel.get("tag_name", ""))
             found = None
             if latest and latest > version_tuple(VERSION):
-                asset = next((a for a in rel.get("assets", []) if INSTALLER_NAME.match(a.get("name", ""))), None)
+                pattern = update_asset_name()
+                asset = next((a for a in rel.get("assets", []) if pattern.match(a.get("name", ""))), None)
                 digest = (asset or {}).get("digest") or ""
                 found = {
                     "version": ".".join(map(str, latest)),
@@ -2457,7 +2513,7 @@ class Updates:
             raise RuntimeError("That release's installer isn't on a secure (HTTPS) link, so it wasn't used.")
         folder = LOCAL_DIR / "updates"
         folder.mkdir(parents=True, exist_ok=True)
-        out = folder / f"MusicSync-Setup-{info['version']}.exe"
+        out = folder / update_file_name(info["version"])
         if out.is_file() and info.get("size") == out.stat().st_size and self._hash_ok(out, info):
             return out
         tmp = out.with_suffix(".part")
@@ -2508,6 +2564,9 @@ class Updates:
         version = self.available["version"]
         with self.lock:
             self.state = "installing"
+        if DEB:
+            self._install_deb(path, version, self.available["sha256"], reason)
+            return
         log_file = path.parent / "install.log"
         script = path.parent / "install-update.cmd"
         script.write_text(
@@ -2526,6 +2585,43 @@ class Updates:
                          close_fds=True)
         threading.Timer(1.0, quit_now).start()   # let the page get its answer first
 
+    def _install_deb(self, path: Path, version: str, sha256: str, reason: str) -> None:
+        """Installs the new .deb, then restarts. The root-owned helper copies the file somewhere
+        only root can write, checks its SHA-256 again and installs it with apt-get."""
+        S.settings["updatePending"] = version
+        save_settings(S.settings)
+        activity(f"Installing MusicSync {version}{reason}. Enter your password when asked; "
+                 "MusicSync restarts when it's done.", "info")
+        log.info("Starting update to %s with %s", version, path)
+
+        def run():
+            try:
+                r = subprocess.run(["pkexec", DEB_HELPER, str(path), sha256],
+                                   capture_output=True, text=True, timeout=1800)
+                code, out = r.returncode, (r.stdout + r.stderr).strip()
+            except Exception as e:
+                code, out = -1, str(e)
+            if code == 0:
+                log.info("Update to %s installed; restarting.", version)
+                subprocess.Popen(["sh", "-c", f'sleep 2; exec "{LINUX_LAUNCHER}" --no-browser'],
+                                 start_new_session=True, close_fds=True,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                quit_now()
+                return
+            S.settings.pop("updatePending", None)
+            save_settings(S.settings)
+            if code in (126, 127):          # pkexec: the password prompt was dismissed or failed
+                msg = "The update wasn't installed: the password prompt was cancelled."
+            else:
+                last = out.splitlines()[-1] if out else f"exit code {code}"
+                msg = f"The update to {version} didn't install ({last})."
+            log.warning("%s\n%s", msg, out)
+            with self.lock:
+                self.state, self.error = "idle", msg
+            activity(msg, "warning")
+
+        threading.Thread(target=run, daemon=True, name="update-install").start()
+
     def after_start(self) -> None:
         """Reports how an update started by the previous run went, and tidies up."""
         pending = S.settings.pop("updatePending", None)
@@ -2535,14 +2631,18 @@ class Updates:
                 activity(f"Updated to MusicSync {VERSION}. See what's new: click the version number "
                          "at the bottom right.", "success")
             else:
-                log_file = LOCAL_DIR / "updates" / "install.log"
-                activity(f"The update to {pending} didn't install, so this is still {VERSION}. If someone else "
-                         "on this PC has MusicSync open, it can only be updated once they quit it. "
-                         f"Setup's log: {log_file}", "warning")
+                if DEB:
+                    activity(f"The update to {pending} didn't install, so this is still {VERSION}. "
+                             f"Details are in the log ({LOG_FILE}).", "warning")
+                else:
+                    log_file = LOCAL_DIR / "updates" / "install.log"
+                    activity(f"The update to {pending} didn't install, so this is still {VERSION}. If someone else "
+                             "on this PC has MusicSync open, it can only be updated once they quit it. "
+                             f"Setup's log: {log_file}", "warning")
         folder = LOCAL_DIR / "updates"
         if folder.is_dir():
-            for f in folder.glob("MusicSync-Setup-*.exe"):
-                v = version_tuple(f.stem.rsplit("-", 1)[-1])
+            for f in [*folder.glob("MusicSync-Setup-*.exe"), *folder.glob("musicsync_*_amd64.deb")]:
+                v = version_tuple(re.split(r"[-_]", f.stem)[-2 if f.suffix == ".deb" else -1])
                 if v and v <= version_tuple(VERSION):
                     _try_remove(str(f))
 
@@ -2571,7 +2671,11 @@ class Updates:
 UPDATES = Updates()
 
 
+QUITTING = threading.Event()             # set once MusicSync has been asked to quit
+
+
 def quit_now() -> None:
+    QUITTING.set()
     for hook in _stop_hooks:
         try:
             hook()
@@ -2675,17 +2779,31 @@ def make_tray_image():
     return draw_icon(64)
 
 
-# "Start with Windows": a per-user entry in the registry's Run key, so each person chooses for themselves.
+# Starting at sign-in, chosen by each person for themselves: on Windows an entry in the registry's
+# Run key, on Linux a .desktop file in ~/.config/autostart (the freedesktop.org standard that GNOME,
+# Cinnamon, COSMIC, KDE and others follow).
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+AUTOSTART_LABEL = "Start with Windows" if IS_WIN else "Start when I log in"
+LINUX_LAUNCHER = "/usr/bin/musicsync"
+
+
+def _autostart_file() -> Path:
+    return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "autostart" / "musicsync.desktop"
 
 
 def autostart_supported() -> bool:
-    return IS_WIN and FROZEN
+    return (IS_WIN and FROZEN) or DEB
 
 
 def autostart_enabled() -> bool:
     if not autostart_supported():
         return False
+    if not IS_WIN:
+        try:
+            text = _autostart_file().read_text(encoding="utf-8")
+        except OSError:
+            return False
+        return not re.search(r"^(Hidden=true|X-GNOME-Autostart-enabled=false)\s*$", text, re.M)
     try:
         import winreg
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
@@ -2696,6 +2814,20 @@ def autostart_enabled() -> bool:
 
 
 def set_autostart(on: bool) -> None:
+    if not IS_WIN:
+        f = _autostart_file()
+        if on:
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text("[Desktop Entry]\nType=Application\nName=MusicSync\n"
+                         "Comment=Keeps your music player in sync\n"
+                         f"Exec={LINUX_LAUNCHER} --no-browser\nIcon=musicsync\nTerminal=false\n"
+                         "X-GNOME-Autostart-enabled=true\n", encoding="utf-8")
+        else:
+            try:
+                f.unlink()
+            except FileNotFoundError:
+                pass
+        return
     import winreg
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
         if on:
@@ -2731,20 +2863,21 @@ def run_tray(server, url: str) -> None:
             return
         if S.job:
             S.job.cancel.set()
+        QUITTING.set()
         icon.stop()
 
     def toggle_autostart(icon, item):
         try:
             set_autostart(not autostart_enabled())
         except OSError as e:
-            show_message(f"Couldn't change whether MusicSync starts with Windows: {e}")
+            show_message(f"Couldn't change whether MusicSync starts when you sign in: {e}")
 
     items = [
         pystray.MenuItem("Open MusicSync", open_app, default=True),  # also on click / double-click
         pystray.MenuItem("Show log file", open_log),
     ]
     if autostart_supported():
-        items.append(pystray.MenuItem("Start with Windows", toggle_autostart,
+        items.append(pystray.MenuItem(AUTOSTART_LABEL, toggle_autostart,
                                       checked=lambda item: autostart_enabled()))
     def check_updates(icon, item):
         def run():
@@ -2874,12 +3007,21 @@ def main() -> None:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             run_tray(server, url)
-        except Exception:
-            log.error("Tray icon failed:\n%s", traceback.format_exc())
-            console_hint = ("Start \"MusicSync (console)\" from the Start menu instead"
-                            if FROZEN else "Use start-console.bat instead")
-            show_message("The tray icon couldn't be shown, so MusicSync has stopped. "
-                         f"{console_hint}, and see the log for details:\n{LOG_FILE}")
+        except Exception as e:
+            if QUITTING.is_set():
+                # Closing the tray can fail on its way out (on Linux, clearing a notification
+                # when the desktop has no notification service): MusicSync is quitting anyway.
+                log.info("The tray icon reported a problem while closing (%s); quitting anyway.", e)
+            else:
+                log.error("Tray icon failed:\n%s", traceback.format_exc())
+                if IS_WIN:
+                    console_hint = ("Start \"MusicSync (console)\" from the Start menu instead"
+                                    if FROZEN else "Use start-console.bat instead")
+                else:
+                    console_hint = ("Run \"musicsync --console\" in a terminal instead"
+                                    if DEB else "Run \"python3 server.py --console\" in a terminal instead")
+                show_message("The tray icon couldn't be shown, so MusicSync has stopped. "
+                             f"{console_hint}, and see the log for details:\n{LOG_FILE}")
         server.shutdown()
         log.info("MusicSync stopped from the tray menu.")
     else:

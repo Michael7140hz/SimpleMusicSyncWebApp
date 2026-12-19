@@ -29,14 +29,19 @@ from packaging.utils import canonicalize_name
 
 ROOT = Path(__file__).resolve().parent.parent
 TOP_LEVEL = ["flask", "mutagen", "pystray", "pillow"]        # requirements.txt (imageio-ffmpeg: see FFmpeg)
-# Markers are evaluated as on the PCs MusicSync runs on: 64-bit Windows.
-WINDOWS = {"sys_platform": "win32", "platform_system": "Windows", "os_name": "nt",
-           "platform_machine": "AMD64", "implementation_name": "cpython", "extra": ""}
+# Markers are evaluated as on the computers each package runs on: 64-bit Windows for the
+# installer, 64-bit Linux for the .deb.
+MARKERS = {
+    "windows": {"sys_platform": "win32", "platform_system": "Windows", "os_name": "nt",
+                "platform_machine": "AMD64", "implementation_name": "cpython", "extra": ""},
+    "linux-deb": {"sys_platform": "linux", "platform_system": "Linux", "os_name": "posix",
+                  "platform_machine": "x86_64", "implementation_name": "cpython", "extra": ""},
+}
 
 # Licences some packages don't state in SPDX form in their metadata.
 KNOWN_LICENSES = {
     "jinja2": "BSD-3-Clause", "itsdangerous": "BSD-3-Clause", "blinker": "MIT",
-    "pystray": "LGPL-3.0-only", "six": "MIT", "pyinstaller": "GPL-2.0-or-later WITH Bootloader-exception",
+    "pystray": "LGPL-3.0-only", "six": "MIT", "python-xlib": "LGPL-2.1-or-later", "pyinstaller": "GPL-2.0-or-later WITH Bootloader-exception",
 }
 
 
@@ -77,8 +82,8 @@ def refs_of(dist) -> list[dict]:
     return out
 
 
-def python_packages():
-    """The packages MusicSync needs, and what they need on Windows: {name: (dist, [dependency names])}."""
+def python_packages(markers: dict):
+    """The packages MusicSync needs, and what they need on that system: {name: (dist, [dependency names])}."""
     found, todo = {}, list(TOP_LEVEL)
     while todo:
         name = canonicalize_name(todo.pop())
@@ -88,7 +93,7 @@ def python_packages():
         needs = []
         for spec in dist.requires or []:
             req = Requirement(spec)
-            if req.marker and not req.marker.evaluate(WINDOWS):
+            if req.marker and not req.marker.evaluate(markers):
                 continue
             needs.append(canonicalize_name(req.name))
         found[name] = (dist, needs)
@@ -96,18 +101,20 @@ def python_packages():
     return found
 
 
-def ffmpeg_component(path: Path | None):
+def ffmpeg_component(path: Path | None, target: str):
     if not path or not path.is_file():
         return None
     with open(path, "rb") as f:
         data = f.read()
-    m = re.search(rb"[Ff][Ff]mpeg version ([0-9][\w.+~-]*)", data)
+    m = re.search(rb"[Ff][Ff]mpeg version (n?[0-9][\w.+~-]*)", data)
     full = m.group(1).decode("ascii", "replace") if m else "unknown"
-    version = re.match(r"[0-9.]+", full).group(0).rstrip(".") if re.match(r"[0-9]", full) else full
+    num = re.match(r"n?([0-9][0-9.]*)", full)
+    version = num.group(1).rstrip(".") if num else full
     gpl3 = b"--enable-version3" in data and b"--enable-gpl" in data
     comp = {
         "type": "application", "bom-ref": "ffmpeg", "name": "FFmpeg", "version": version,
-        "description": f"Converts formats the browser can't play (build {full}). Bundled as ffmpeg.exe.",
+        "description": f"Converts formats the browser can't play (build {full}). Bundled as "
+                       + ("ffmpeg.exe." if target == "windows" else "/opt/musicsync/app/ffmpeg."),
         "licenses": [{"expression": "GPL-3.0-or-later" if gpl3 else "LGPL-2.1-or-later"}],
         "hashes": [{"alg": "SHA-256", "content": sha256(path)}],
         "purl": f"pkg:generic/ffmpeg@{version}",
@@ -118,15 +125,25 @@ def ffmpeg_component(path: Path | None):
         comp["supplier"] = {"name": "gyan.dev (FFmpeg Windows builds)", "url": ["https://www.gyan.dev/ffmpeg/builds/"]}
         comp["externalReferences"].append({"type": "distribution", "url": "https://www.gyan.dev/ffmpeg/builds/",
                                            "comment": "Build source and the libraries' sources are linked from this page."})
+    elif b"/ffbuild/" in data:
+        comp["supplier"] = {"name": "BtbN FFmpeg-Builds", "url": ["https://github.com/BtbN/FFmpeg-Builds"]}
+        comp["externalReferences"].append({"type": "distribution", "url": "https://github.com/BtbN/FFmpeg-Builds",
+                                           "comment": "Build scripts, and the sources of the libraries it includes."})
+    wheel = "Windows" if target == "windows" else "Linux"
     comp["externalReferences"].append({"type": "distribution", "url": "https://github.com/imageio/imageio-ffmpeg",
-                                       "comment": "Taken from the imageio-ffmpeg package's Windows wheel."})
+                                       "comment": f"Taken from the imageio-ffmpeg package's {wheel} wheel."})
     return comp
 
 
-def find_ffmpeg() -> Path | None:
-    built = ROOT / "packaging" / "dist" / "MusicSync" / "_internal" / "ffmpeg.exe"
-    if built.is_file():
-        return built
+def find_ffmpeg(target: str) -> Path | None:
+    if target == "windows":
+        built = ROOT / "packaging" / "dist" / "MusicSync" / "_internal" / "ffmpeg.exe"
+        if built.is_file():
+            return built
+    else:
+        built = sorted((ROOT / "packaging" / "build" / "deb").glob("musicsync_*/opt/musicsync/app/ffmpeg"))
+        if built:
+            return built[-1]
     try:
         import imageio_ffmpeg
         return Path(imageio_ffmpeg.get_ffmpeg_exe())
@@ -136,7 +153,9 @@ def find_ffmpeg() -> Path | None:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--ffmpeg", type=Path, help="the ffmpeg.exe that's bundled (default: the build's, if built)")
+    ap.add_argument("--target", choices=sorted(MARKERS), default="windows",
+                    help="which package it describes: the Windows installer (default) or the Linux .deb")
+    ap.add_argument("--ffmpeg", type=Path, help="the FFmpeg that's bundled (default: the build's, if built)")
     ap.add_argument("--out", type=Path, default=ROOT / "sbom.cdx.json")
     ap.add_argument("--python-version", help="the bundled Python's version (default: this one's)")
     args = ap.parse_args()
@@ -158,7 +177,7 @@ def main() -> None:
                                {"type": "distribution", "url": f"https://github.com/{repo}/releases/tag/v{version}"}],
     }
     components, deps = [], []
-    pkgs = python_packages()
+    pkgs = python_packages(MARKERS[args.target])
     for name, (dist, needs) in sorted(pkgs.items()):
         comp = {"type": "library", "bom-ref": f"pypi:{name}", "name": dist.metadata["Name"],
                 "version": dist.version, "purl": f"pkg:pypi/{name}@{dist.version}"}
@@ -172,14 +191,19 @@ def main() -> None:
         deps.append({"ref": f"pypi:{name}", "dependsOn": sorted(f"pypi:{n}" for n in set(needs) if n in pkgs)})
 
     py_version = args.python_version or platform.python_version()
-    components.append({
+    linux = args.target == "linux-deb"
+    if not linux:
+        components.append({
         "type": "platform", "bom-ref": "cpython", "name": "CPython", "version": py_version,
         "description": "The Python runtime, bundled into MusicSync.exe by PyInstaller.",
         "licenses": [{"expression": "PSF-2.0"}], "purl": f"pkg:generic/cpython@{py_version}",
         "externalReferences": [{"type": "website", "url": "https://www.python.org/"}],
     })
-    deps.append({"ref": "cpython", "dependsOn": []})
+    if not linux:
+        deps.append({"ref": "cpython", "dependsOn": []})
     try:
+        if linux:
+            raise metadata.PackageNotFoundError("pyinstaller")   # the .deb runs on the system's Python
         pyi = metadata.version("pyinstaller")
         components.append({
             "type": "application", "bom-ref": "pyinstaller-bootloader", "name": "PyInstaller bootloader",
@@ -190,7 +214,7 @@ def main() -> None:
         deps.append({"ref": "pyinstaller-bootloader", "dependsOn": []})
     except metadata.PackageNotFoundError:
         pass
-    ff = ffmpeg_component(args.ffmpeg or find_ffmpeg())
+    ff = ffmpeg_component(args.ffmpeg or find_ffmpeg(args.target), args.target)
     if ff:
         components.append(ff)
         deps.append({"ref": "ffmpeg", "dependsOn": []})
@@ -217,7 +241,11 @@ def main() -> None:
             "tools": {"components": [{"type": "application", "name": "packaging/make_sbom.py",
                                       "description": "MusicSync's SBOM script"}]},
             "component": app,
-            "properties": [{"name": "musicsync:platform", "value": "Windows x64 (installer build)"}],
+            "properties": [{"name": "musicsync:platform", "value": "Linux x86_64 (.deb)" if linux
+                            else "Windows x64 (installer build)"}] + ([
+                {"name": "musicsync:runtime", "value": "The distribution's Python 3 (3.11 or newer), python3-gi and "
+                                                       "AppIndicator, which are installed as dependencies, not included"}]
+                if linux else []),
         },
         "components": components,
         "dependencies": deps,

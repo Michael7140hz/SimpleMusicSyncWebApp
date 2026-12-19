@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=MusicSync
+GenericName=Music player sync
+Comment=Play your music and keep your MP3 player in sync
+Exec=/usr/bin/musicsync
+Icon=musicsync
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+Keywords=music;mp3;sync;player;playlist;sd card;
+StartupNotify=false

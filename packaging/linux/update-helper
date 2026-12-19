@@ -1,0 +1,24 @@
+#!/bin/sh
+# Installs a MusicSync update. MusicSync runs this through pkexec (so it asks for an
+# administrator's password) with the downloaded .deb and the SHA-256 that GitHub lists for it.
+# The file is copied where only root can write and checked again before apt installs it, so
+# nothing can swap it in between. It only ever installs the musicsync package.
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+[ $# -eq 2 ] || { echo "usage: update-helper FILE.deb SHA256" >&2; exit 2; }
+src=$1
+sum=$2
+case $sum in
+    *[!0-9a-f]* | "") echo "invalid checksum" >&2; exit 2 ;;
+esac
+[ ${#sum} -eq 64 ] || { echo "invalid checksum" >&2; exit 2; }
+[ -f "$src" ] || { echo "no such file: $src" >&2; exit 2; }
+tmp=$(mktemp -d /tmp/musicsync-update.XXXXXXXX)
+trap 'rm -rf "$tmp"' EXIT
+cp -- "$src" "$tmp/musicsync.deb"
+chmod 755 "$tmp"
+chmod 644 "$tmp/musicsync.deb"
+echo "$sum  $tmp/musicsync.deb" | sha256sum -c --status || { echo "the download doesn't match its checksum" >&2; exit 3; }
+[ "$(dpkg-deb -f "$tmp/musicsync.deb" Package)" = musicsync ] || { echo "not a MusicSync package" >&2; exit 4; }
+DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$tmp/musicsync.deb"

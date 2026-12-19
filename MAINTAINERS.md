@@ -30,10 +30,11 @@ should be reported privately instead: see [SECURITY.md](SECURITY.md).
    updating.
 3. Commit, then create the release with the tag `vx.y.z` (Releases > Draft a new
    release > Create new tag on publish). The tag must match `VERSION`.
-4. The **Build Windows installer** workflow builds and checks the program, then
-   attaches `MusicSync-Setup-x.y.z.exe` and its SBOM
-   (`MusicSync-x.y.z.sbom.cdx.json`) to the release, in about 5 minutes.
-5. Check the release page has both files. Installed copies offer the update
+4. The **Build installers** workflow builds and checks the Windows installer
+   and the Linux .deb, then attaches four files to the release, in about 5
+   minutes: `MusicSync-Setup-x.y.z.exe`, `musicsync_x.y.z_amd64.deb` and each
+   one's SBOM (`MusicSync-x.y.z.sbom.cdx.json`, `musicsync-x.y.z-linux.sbom.cdx.json`).
+5. Check the release page has all four files. Installed copies offer the update
    within a day, or at once with **Check now**.
 
 Details of the build are in [packaging/README.md](packaging/README.md).
@@ -61,11 +62,19 @@ Details of the build are in [packaging/README.md](packaging/README.md).
   ```
 
   Add `--upgrade-package <name>` to move one package to its newest version.
+  The Linux .deb has its own lock files, for any Python from 3.11 up:
+
+  ```
+  uv pip compile requirements.txt --python-platform x86_64-manylinux_2_28 --python-version 3.11 ^
+     --generate-hashes --no-header --annotation-style line -o packaging/linux/requirements-lock.txt
+  uv pip compile requirements-convert.txt --python-platform x86_64-manylinux_2_28 --python-version 3.11 ^
+     --generate-hashes --no-header --annotation-style line -o packaging/linux/ffmpeg-lock.txt
+  ```
 - **Dependabot** (`.github/dependabot.yml`) opens pull requests each week when
   a package or a GitHub Action has a new version, and at once for a security
   fix. Before merging one for a pip package, regenerate the lock file in the
   same pull request.
-- The **Security check** workflow runs `pip-audit` on the lock file and CodeQL
+- The **Security check** workflow runs `pip-audit` on the lock files and CodeQL
   on MusicSync's own Python and JavaScript, on every push, every pull request
   and every Monday. It fails when a locked package has a known vulnerability;
   CodeQL's findings are under the repo's Security tab. The installer build runs

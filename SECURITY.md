@@ -29,6 +29,10 @@ is one click.
 - **Updates are verified.** The installer is downloaded over HTTPS from the repo's
   GitHub releases and is only run if its SHA-256 matches the checksum GitHub lists
   for it.
+  On Linux, the root-owned `/opt/musicsync/update-helper` (run through `pkexec`,
+  after the password prompt) copies the .deb where only root can write, checks
+  its SHA-256 again and only installs the `musicsync` package, so the file can't
+  be swapped between the check and the install.
 - **Its parts are known.** Each release has a CycloneDX SBOM, the installer is built
   from hash-pinned packages, and `pip-audit` and CodeQL run on every change and
   weekly (see MAINTAINERS.md).

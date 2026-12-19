@@ -1,0 +1,10 @@
+#!/bin/sh
+# Removes what postinst made. Each person's settings and library stay in ~/.config/MusicSync
+# and ~/.cache/MusicSync; delete those to start afresh.
+set -e
+if [ "$1" = remove ] || [ "$1" = purge ]; then
+    rm -rf /opt/musicsync/venv
+    find /opt/musicsync -name __pycache__ -type d -prune -exec rm -rf {} + 2>/dev/null || true
+    rmdir --ignore-fail-on-non-empty /opt/musicsync/app /opt/musicsync 2>/dev/null || true
+fi
+exit 0

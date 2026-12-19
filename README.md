@@ -55,6 +55,8 @@ The screenshots use a made-up demo library with generated cover art.
 
 ## Install it
 
+### On Windows
+
 Download **MusicSync-Setup-x.y.z.exe** from the repo's
 [Releases](../../releases) page and run it. It installs MusicSync to
 `C:\Program Files\MusicSync` with everything it needs built in (Python, the
@@ -76,11 +78,40 @@ packages and FFmpeg), so there's nothing else to set up and no internet needed.
 - Windows may show "Windows protected your PC" the first time, because the
   installer isn't digitally signed. Click **More info > Run anyway**.
 
-How the installer is built is in [packaging/README.md](packaging/README.md).
+### On Linux (Ubuntu, Linux Mint, Pop!_OS)
+
+Download **musicsync_x.y.z_amd64.deb** from the repo's [Releases](../../releases)
+page and open it: Ubuntu's App Center, Mint's Software Manager and Pop!_OS's
+installer all install it, after asking for your password. Or in a terminal:
+
+    sudo apt install ./musicsync_x.y.z_amd64.deb
+
+- It needs **Ubuntu 24.04 or newer, Linux Mint 22 or newer, Pop!_OS 24.04 or
+  newer, or Debian 12 or newer** (64-bit PCs). Older releases, such as Ubuntu
+  22.04 and Mint 21, have Python 3.10, which is too old for the image library's
+  security fixes.
+- MusicSync goes in your app menu. It runs in the background with a **tray
+  icon** in the top bar or panel (on Ubuntu, top right; on Mint, by the clock):
+  click it for **Open MusicSync**, **Start when I log in**, **Check for
+  updates** and **Quit MusicSync**. Opening MusicSync from the menu while it's
+  running just opens the page.
+- No tray icon? Some desktops need an extension for them (on plain GNOME,
+  "AppIndicator and KStatusNotifierItem Support"). MusicSync still works: open
+  it from the menu, or run `musicsync --console` in a terminal to keep it there
+  instead (Ctrl+C stops it).
+- Players and SD cards show up under `/media/<you>/` when plugged in, and
+  MusicSync lists them in the device box.
+- It uses your system's Python 3 and installs its own copies of the packages it
+  needs (bundled in the .deb, so no internet needed), plus FFmpeg for
+  converting. It updates itself like the Windows version (see [Updates](#updates)).
+  To remove it: `sudo apt remove musicsync`. Your settings stay in your home
+  folder (see [Where things are kept](#where-things-are-kept)).
+
+How the installer and the .deb are built is in [packaging/README.md](packaging/README.md).
 
 ## Run it from source instead
 
-1. Install **Python 3.10 or newer** from https://www.python.org/downloads/
+1. Install **Python 3.11 or newer** from https://www.python.org/downloads/
    (the Python Install Manager or the classic installer both work).
 2. Double-click **start.bat**. The first run installs the packages MusicSync
    needs into a `.venv` folder. They're bundled in the `wheels` folder, so no
@@ -96,7 +127,9 @@ How the installer is built is in [packaging/README.md](packaging/README.md).
 Prefer a console window? Use **start-console.bat** instead (Ctrl+C stops it).
 When installed, the Start menu has **MusicSync (console)** for the same thing.
 
-Manual start on any OS:
+Manual start on any OS (on Linux, first `sudo apt install python3-venv python3-gi
+gir1.2-ayatanaappindicator3-0.1` for the tray icon, and make the virtual environment
+with `python3 -m venv --system-site-packages .venv` so it can use them):
 
     pip install -r requirements.txt
     pip install -r requirements-convert.txt   # optional: FFmpeg for WMA, AIFF, ALAC...
@@ -269,9 +302,13 @@ next to it means a newer version is out.
   GitHub publishes for it, and runs it. Windows asks for permission (it updates
   Program Files), MusicSync restarts as the new version, and the page reloads
   by itself. Your settings, ticks and music aren't touched.
+- On Linux, **Install** downloads the new .deb and checks it the same way, then
+  asks for your password, the same as installing any app. The .deb is checked
+  again after the password and installed with apt, and MusicSync restarts as
+  the new version.
 - **Install updates automatically** (off by default) does that by itself as
   soon as nothing is playing or syncing. Windows still asks for permission each
-  time.
+  time (Linux, for your password).
 - If someone else on the PC has MusicSync open, the update can only go in once
   they quit it. MusicSync then says the update didn't install, and still works
   as before.
@@ -556,6 +593,11 @@ see each other's folders, ticks, settings or history:
 | Settings (`web-settings.json`), the library index (`library-index.sqlite`) and where you left off (`playback.json`) | `%AppData%\MusicSync\` |
 | Converted copies for playback (up to 2 GB) and album art; safe to delete, rebuilt as needed | `%LocalAppData%\MusicSync\converted\` and `\art\` |
 | Logs: `musicsync.log`, `musicsync.crash.log` (tray icon > Show log file) | `%LocalAppData%\MusicSync\logs\` |
+
+On Linux the same files are in your home folder: settings, the library index
+and where you left off in `~/.config/MusicSync/`; converted copies, album art,
+downloaded updates and logs in `~/.cache/MusicSync/`. The program itself is in
+`/opt/musicsync/`.
 
 Caches and logs are in *Local* AppData because they're specific to the PC and
 can be large; settings are in the usual (Roaming) AppData. Both are inside

@@ -1,17 +1,17 @@
 @echo off
 rem Builds MusicSync.exe and its installer on this PC. See packaging\README.md.
-rem Needs Python 3.10+ (3.13 recommended) and, for the installer, Inno Setup 6.
+rem Needs Python 3.11+ (3.13 recommended) and, for the installer, Inno Setup 6.
 setlocal
 cd /d "%~dp0"
 
 set "PY="
 for %%C in ("py -3.13" "py -3" "python") do (
     if not defined PY (
-        %%~C -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>nul && set "PY=%%~C"
+        %%~C -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)" >nul 2>nul && set "PY=%%~C"
     )
 )
 if not defined PY (
-    echo Couldn't find Python 3.10 or newer.
+    echo Couldn't find Python 3.11 or newer.
     goto :fail
 )
 

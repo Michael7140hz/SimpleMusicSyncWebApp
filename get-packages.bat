@@ -8,11 +8,11 @@ cd /d "%~dp0"
 set "PY="
 for %%C in ("py -3" "py" "python" "python3") do (
     if not defined PY (
-        %%~C -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>nul && set "PY=%%~C"
+        %%~C -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)" >nul 2>nul && set "PY=%%~C"
     )
 )
 if not defined PY (
-    echo Couldn't find Python 3.10 or newer.
+    echo Couldn't find Python 3.11 or newer.
     pause
     goto :eof
 )

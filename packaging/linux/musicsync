@@ -1,0 +1,9 @@
+#!/bin/sh
+# Starts MusicSync (installed from the musicsync .deb). Options: --console keeps it in this
+# terminal with no tray icon; --no-browser doesn't open the page.
+APP=/opt/musicsync
+if [ ! -x "$APP/venv/bin/python3" ]; then
+    echo "MusicSync isn't set up completely. Reinstall it: sudo apt install --reinstall musicsync" >&2
+    exit 1
+fi
+exec "$APP/venv/bin/python3" "$APP/app/server.py" "$@"

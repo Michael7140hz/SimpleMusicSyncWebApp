@@ -16,11 +16,11 @@ if exist ".venv" (
     rmdir /s /q ".venv"
 )
 
-echo Looking for Python 3.10 or newer...
+echo Looking for Python 3.11 or newer...
 set "PY="
 for %%C in ("py -3" "py" "python" "python3") do (
     if not defined PY (
-        %%~C -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>nul && set "PY=%%~C"
+        %%~C -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)" >nul 2>nul && set "PY=%%~C"
     )
 )
 if not defined PY goto :nopython
@@ -97,7 +97,7 @@ goto :eof
 
 :nopython
 echo.
-echo Couldn't find a working Python 3.10 or newer. These commands were tried:
+echo Couldn't find a working Python 3.11 or newer. These commands were tried:
 echo   py -3, py, python, python3
 echo.
 echo What Windows found for "py" and "python":

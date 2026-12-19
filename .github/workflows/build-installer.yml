@@ -1,9 +1,11 @@
-# Builds MusicSync.exe and MusicSync-Setup-<version>.exe on a Windows machine at GitHub.
-#   - Push a tag like v1.0.0 (matching VERSION in server.py): the installer is attached to a
-#     new GitHub release for that tag.
-#   - Or run it by hand (Actions tab > Build Windows installer > Run workflow): the installer
-#     is kept as a download on the run's page.
-name: Build Windows installer
+# Builds MusicSync for Windows (MusicSync-Setup-<version>.exe) and Linux
+# (musicsync_<version>_amd64.deb, for Ubuntu 24.04+, Linux Mint 22+, Pop!_OS 24.04+, Debian 12+),
+# each with its software bill of materials (SBOM).
+#   - Push a tag like v1.4.0 (matching VERSION in server.py): once both builds pass, all four
+#     files are attached to a new GitHub release for that tag.
+#   - Or run it by hand (Actions tab > Build installers > Run workflow): the files are kept as
+#     downloads on the run's page.
+name: Build installers
 
 on:
   push:
@@ -11,10 +13,10 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write   # to create the release
+  contents: read
 
 jobs:
-  build:
+  windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -73,17 +75,84 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: MusicSync-Setup-${{ steps.prep.outputs.version }}
+          name: windows
           path: |
             packaging/Output/*.exe
             packaging/Output/*.sbom.cdx.json
+            packaging/build/release_notes.md
+
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install packages
+        run: python -m pip install --disable-pip-version-check --require-hashes -r packaging/linux/requirements-lock.txt
+
+      - name: Check the packages for known vulnerabilities
+        run: |
+          python -m pip install --disable-pip-version-check pip-audit
+          python -m pip_audit --strict --disable-pip --no-deps -r packaging/linux/requirements-lock.txt -r packaging/linux/ffmpeg-lock.txt
+
+      - name: Version details
+        id: prep
+        run: python packaging/prepare.py
+
+      - name: Check the tag matches VERSION in server.py
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          if [ "${GITHUB_REF_NAME#v}" != "${{ steps.prep.outputs.version }}" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME doesn't match VERSION ${{ steps.prep.outputs.version }} in server.py"
+            exit 1
+          fi
+
+      # Fetches the locked packages for Python 3.11 to 3.14 and FFmpeg, checking every hash.
+      - name: Build the .deb
+        run: python packaging/linux/build_deb.py
+
+      - name: Check the package installs and runs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb dbus-x11
+          sudo apt-get install -y ./packaging/Output/musicsync_*_amd64.deb
+          xvfb-run -a dbus-run-session -- musicsync --self-test
+
+      - name: Software bill of materials (SBOM)
+        run: python packaging/make_sbom.py --target linux-deb --out "packaging/Output/musicsync-${{ steps.prep.outputs.version }}-linux.sbom.cdx.json"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: |
+            packaging/Output/*.deb
+            packaging/Output/*.sbom.cdx.json
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # to create the release
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+
+      - name: Version
+        id: v
+        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
 
       - name: Attach to a GitHub release
-        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            packaging/Output/*.exe
-            packaging/Output/*.sbom.cdx.json
-          name: MusicSync ${{ steps.prep.outputs.version }}
-          body_path: packaging/build/release_notes.md   # this version's section of CHANGELOG.md
+            dist/windows/Output/*.exe
+            dist/windows/Output/*.sbom.cdx.json
+            dist/linux/*.deb
+            dist/linux/*.sbom.cdx.json
+          name: MusicSync ${{ steps.v.outputs.version }}
+          body_path: dist/windows/build/release_notes.md   # this version's section of CHANGELOG.md

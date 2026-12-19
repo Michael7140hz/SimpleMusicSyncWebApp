@@ -14,6 +14,24 @@ The notes of each GitHub release, and what MusicSync shows under "What's new"
 before updating, come from that version's section below. To add notes for the
 next release, start a new `## [x.y.z] - date` section at the top.
 
+## [1.4.0] - 2026-12-18
+
+### Added
+- **Linux**: a .deb for Ubuntu 24.04 or newer, Linux Mint 22 or newer, Pop!_OS 24.04 or
+  newer and Debian 12 or newer. It installs from the app store or with
+  `sudo apt install ./musicsync_1.4.0_amd64.deb`, adds MusicSync to the app menu,
+  and runs with a tray icon like on Windows: **Open MusicSync**, **Start when I log in**,
+  **Check for updates**, **Quit**. FFmpeg is included for converting.
+- **Updates on Linux**: MusicSync downloads the new .deb, checks it against GitHub's
+  checksum, asks for your password and installs it, then restarts as the new version.
+
+### Changed
+- Running from source needs Python 3.11 or newer (the image library's security fixes
+  need it).
+- Device file names are compared ignoring capitals on every system, as the FAT32 and
+  exFAT cards that players use do, so a sync on Linux can't create two copies of a
+  song whose names only differ in capitals.
+
 ## [1.3.1] - 2026-12-18
 
 ### Security

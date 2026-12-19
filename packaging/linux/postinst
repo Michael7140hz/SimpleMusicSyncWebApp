@@ -1,0 +1,18 @@
+#!/bin/sh
+# Sets up MusicSync's own Python environment from the packages shipped in the .deb (exact
+# versions, each checked against its hash; nothing is downloaded). It sees the system's
+# python3-gi too, for the tray icon. It's set up again whenever the system's Python changes
+# (the "triggered" case: a release upgrade moving to a newer Python, say).
+set -e
+APP=/opt/musicsync
+case "$1" in
+    configure|triggered)
+        rm -rf "$APP/venv"
+        /usr/bin/python3 -m venv --system-site-packages "$APP/venv"
+        "$APP/venv/bin/python3" -m pip install --quiet --disable-pip-version-check --no-cache-dir \
+            --no-warn-conflicts --no-index --find-links "$APP/wheels" --only-binary=:all: \
+            --require-hashes --ignore-installed -r "$APP/requirements-lock.txt"
+        "$APP/venv/bin/python3" -m compileall -q "$APP/app" >/dev/null 2>&1 || true
+        ;;
+esac
+exit 0

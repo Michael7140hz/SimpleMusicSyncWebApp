@@ -1,4 +1,4 @@
-# Building MusicSync.exe and its installer
+# Building MusicSync: the Windows installer and the Linux .deb
 
 MusicSync is packaged with **PyInstaller** (a "one-folder" build: the program
 plus its own copy of Python, the packages and FFmpeg) and **Inno Setup** (which
@@ -11,7 +11,8 @@ turns that folder into `MusicSync-Setup-<version>.exe`).
 | `MusicSync.iss` | The Inno Setup script for the installer. |
 | `build.bat` | Does all of the above on a Windows PC. |
 | `requirements-build.txt` | PyInstaller (only needed for building). |
-| `../.github/workflows/build-installer.yml` | Does the same at GitHub, on a Windows machine. |
+| `linux/` | The Linux .deb: `build_deb.py` and the files it packs (see "The Linux .deb" below). |
+| `../.github/workflows/build-installer.yml` | Builds both at GitHub, on a Windows and a Linux machine. |
 
 The version comes from `VERSION = "x.y.z"` at the top of `server.py`. That's
 the only place to change it.
@@ -28,13 +29,14 @@ the only place to change it.
        git tag v1.1.0
        git push origin v1.1.0
 
-3. The **Build Windows installer** workflow (Actions tab) builds and checks the
-   program, builds the installer, and creates a **release** for the tag with
-   `MusicSync-Setup-1.1.0.exe` attached. It takes about 5 minutes. If the tag
-   doesn't match `VERSION`, it stops with a message saying so.
+3. The **Build installers** workflow (Actions tab) builds and checks the
+   Windows installer and the Linux .deb side by side. When both pass, it
+   creates a **release** for the tag with four files: `MusicSync-Setup-1.1.0.exe`,
+   `musicsync_1.1.0_amd64.deb` and each one's SBOM. It takes about 5 minutes.
+   If the tag doesn't match `VERSION`, it stops with a message saying so.
 
-To try a build without releasing it: Actions > Build Windows installer > Run
-workflow. The installer is then a download on that run's page.
+To try a build without releasing it: Actions > Build installers > Run
+workflow. The files are then downloads on that run's page.
 
 Installed copies of MusicSync check the repo's **latest release** for updates
 (see "Updates" in the main README), so publishing a release is what makes an
@@ -94,3 +96,30 @@ service is the cheapest route, at a few dollars a month. A traditional code-sign
 certificate also works. Either way, the workflow needs two signing steps: one
 after "Build MusicSync.exe" (for `MusicSync.exe` and `MusicSync-console.exe`)
 and one after "Build the installer" (for the setup file).
+
+## The Linux .deb
+
+`linux/build_deb.py` builds `Output/musicsync_<version>_amd64.deb` for Ubuntu
+24.04+, Linux Mint 22+, Pop!_OS 24.04+ and Debian 12+. Unlike the Windows
+build, it doesn't bundle Python: it uses the system's Python 3 (3.11 or newer),
+so the tray icon can use the desktop's own AppIndicator support (python3-gi).
+
+| File | What it is |
+|---|---|
+| `linux/build_deb.py` | Builds the .deb. Run `prepare.py` first. |
+| `linux/requirements-lock.txt` | The packages, exact versions with hashes. The .deb carries their wheels for Python 3.11 to 3.14, and installing checks every hash. |
+| `linux/ffmpeg-lock.txt` | imageio-ffmpeg, which FFmpeg is taken from (as for Windows). |
+| `linux/musicsync` | The `musicsync` command (`--console`, `--no-browser`). |
+| `linux/musicsync.desktop` | The app menu entry. |
+| `linux/postinst`, `postrm`, `triggers` | Set up `/opt/musicsync/venv` from the bundled wheels when installed, again whenever the system's Python changes (a release upgrade), and remove it when uninstalled. |
+| `linux/update-helper` | Installs an update. MusicSync runs it through `pkexec`, which asks for the password; it re-checks the download's SHA-256 on a copy only root can write, and only installs the musicsync package. |
+
+To build it on Linux (internet needed, to fetch the locked packages):
+
+    python3 -m venv .venv-build && . .venv-build/bin/activate
+    pip install --require-hashes -r packaging/linux/requirements-lock.txt
+    python packaging/prepare.py
+    python packaging/linux/build_deb.py
+    sudo apt install ./packaging/Output/musicsync_<version>_amd64.deb
+
+Its SBOM: `python packaging/make_sbom.py --target linux-deb --out <file>`.
