@@ -36,6 +36,9 @@ sys.path.insert(0, str(ROOT))
 PYTHONS = ["3.11", "3.12", "3.13", "3.14"]        # tried in turn; those with every wheel are kept
 PLATFORMS = ["manylinux_2_28_x86_64", "manylinux_2_17_x86_64", "manylinux2014_x86_64"]
 APP_FILES = ["server.py", "device_layout.py", "musicsync_icon.py", "LICENSE", "CHANGELOG.md"]
+# Shell scripts that must be executable in the package. Their permissions aren't taken from the
+# checkout: a commit made on Windows records every file as non-executable.
+SCRIPTS = ["musicsync", "update-helper", "postinst", "postrm"]
 ICON_SIZES = [32, 48, 64, 128, 256]
 
 
@@ -63,6 +66,10 @@ def pip_download(lock: Path, dest: Path, python: str, deps: bool = True) -> bool
 
 def main() -> None:
     version = re.search(r'^VERSION = "([^"]+)"', (ROOT / "server.py").read_text(encoding="utf-8"), re.M).group(1)
+    for script in SCRIPTS:
+        if b"\r" in (HERE / script).read_bytes():
+            sys.exit(f"packaging/linux/{script} has Windows line endings (CRLF), which break shell scripts. "
+                     "Save it with Unix (LF) line endings; .gitattributes keeps them that way in Git.")
     info_file = BUILD / "build_info.json"
     if not info_file.is_file():
         sys.exit("Run packaging/prepare.py first (it writes packaging/build/build_info.json).")
@@ -189,12 +196,14 @@ Description: Play your music and keep an MP3 player in sync
             sums.append(f"{hashlib.md5(f.read_bytes()).hexdigest()}  {f.relative_to(stage)}")
     (debian / "md5sums").write_text("\n".join(sums) + "\n", encoding="utf-8")
 
-    # Permissions as dpkg expects, then the package.
+    # Permissions as dpkg expects: programs and scripts executable, everything else not.
+    executable = {stage / "usr" / "bin" / "musicsync", opt / "update-helper", app / "ffmpeg",
+                  debian / "postinst", debian / "postrm"}
     for p in stage.rglob("*"):
         if p.is_dir():
             p.chmod(0o755)
-        elif p.is_file() and not os.access(p, os.X_OK):
-            p.chmod(0o644)
+        elif p.is_file():
+            p.chmod(0o755 if p in executable else 0o644)
     OUT.mkdir(parents=True, exist_ok=True)
     deb = OUT / f"{name}.deb"
     run("dpkg-deb", "--root-owner-group", "-Zxz", "--build", stage, deb)

@@ -1,7 +1,10 @@
-# Windows batch files must keep Windows (CRLF) line endings, or cmd can fail to find goto labels.
-*.bat text eol=crlf
-*.cmd text eol=crlf
-# Package files are binary.
-*.whl binary
-*.png binary
-*.ico binary
+# Linux shell scripts and package files must keep Unix (LF) line endings, even when edited or
+# committed on Windows: with CRLF endings they fail to run. (Their "executable" permission is set
+# by packaging/linux/build_deb.py, since Git on Windows doesn't record it.)
+packaging/linux/musicsync      text eol=lf
+packaging/linux/update-helper  text eol=lf
+packaging/linux/postinst       text eol=lf
+packaging/linux/postrm         text eol=lf
+packaging/linux/triggers       text eol=lf
+packaging/linux/*.desktop      text eol=lf
+*.sh                           text eol=lf

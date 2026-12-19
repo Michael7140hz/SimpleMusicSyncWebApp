@@ -19,9 +19,9 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
 
@@ -73,7 +73,7 @@ jobs:
           & $iscc /Q "/DAppVersion=${{ steps.prep.outputs.version }}" packaging\MusicSync.iss
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed (exit code $LASTEXITCODE)." }
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows
           path: |
@@ -84,9 +84,9 @@ jobs:
   linux:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
@@ -124,7 +124,7 @@ jobs:
       - name: Software bill of materials (SBOM)
         run: python packaging/make_sbom.py --target linux-deb --out "packaging/Output/musicsync-${{ steps.prep.outputs.version }}-linux.sbom.cdx.json"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linux
           path: |
@@ -138,16 +138,22 @@ jobs:
     permissions:
       contents: write   # to create the release
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
-          path: dist
+          name: windows
+          path: dist/windows
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux
+          path: dist/linux
 
       - name: Version
         id: v
         run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
 
       - name: Attach to a GitHub release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: |
             dist/windows/Output/*.exe
