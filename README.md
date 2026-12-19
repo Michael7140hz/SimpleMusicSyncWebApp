@@ -515,13 +515,21 @@ plays successfully later.
 
 ### Where FFmpeg comes from
 
-FFmpeg comes from the `imageio-ffmpeg` package and is installed by
-`start.bat` as an optional extra. The `wheels` folder includes the 64-bit
-Windows build. If it can't be installed (e.g. ARM64 or 32-bit Windows while
-offline), MusicSync still runs, and unsupported formats show the warning
+The Windows installer and the Linux .deb have FFmpeg built in: a static build
+from [BtbN's FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds) of the newest
+stable FFmpeg (9.1 or later), checked against its published checksum when
+MusicSync is built. MusicSync only lets FFmpeg read local files, never network
+addresses, whatever a file claims to be.
+
+Running from source, FFmpeg comes from the `imageio-ffmpeg` package and is
+installed by `start.bat` as an optional extra. The `wheels` folder includes the
+64-bit Windows build. If it can't be installed (e.g. ARM64 or 32-bit Windows
+while offline), MusicSync still runs, and unsupported formats show the warning
 marker instead. Running **get-packages.bat** on a PC with internet adds the
-right build for that PC. You can also put an `ffmpeg.exe` in the app folder,
-or have FFmpeg on your PATH. (The installed version has FFmpeg built in.)
+right build for that PC. That package's FFmpeg can lag behind FFmpeg's security
+releases (0.8.2 has FFmpeg 9.0.2), so for the newest, put an `ffmpeg.exe` from
+https://github.com/BtbN/FFmpeg-Builds/releases in the app folder: it's used
+before the package's. FFmpeg on your PATH is used if neither is there.
 
 `start.bat` installs the converter from the `wheels` folder, or downloads it if
 it isn't there and the PC is online, and keeps trying on each start until it

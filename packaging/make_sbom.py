@@ -129,21 +129,22 @@ def ffmpeg_component(path: Path | None, target: str):
         comp["supplier"] = {"name": "BtbN FFmpeg-Builds", "url": ["https://github.com/BtbN/FFmpeg-Builds"]}
         comp["externalReferences"].append({"type": "distribution", "url": "https://github.com/BtbN/FFmpeg-Builds",
                                            "comment": "Build scripts, and the sources of the libraries it includes."})
-    wheel = "Windows" if target == "windows" else "Linux"
-    comp["externalReferences"].append({"type": "distribution", "url": "https://github.com/imageio/imageio-ffmpeg",
-                                       "comment": f"Taken from the imageio-ffmpeg package's {wheel} wheel."})
+    source_file = path.parent / "ffmpeg-source.json"
+    if source_file.is_file():          # written by get_ffmpeg.py: the exact download it came from
+        src = json.loads(source_file.read_text(encoding="utf-8"))
+        comp["externalReferences"].append({
+            "type": "distribution", "url": src["url"],
+            "hashes": [{"alg": "SHA-256", "content": src["archiveSha256"]}],
+            "comment": f"Downloaded by packaging/get_ffmpeg.py as {src['archive']} and checked against "
+                       "the SHA-256 the builder publishes."})
     return comp
 
 
 def find_ffmpeg(target: str) -> Path | None:
-    if target == "windows":
-        built = ROOT / "packaging" / "dist" / "MusicSync" / "_internal" / "ffmpeg.exe"
-        if built.is_file():
-            return built
-    else:
-        built = sorted((ROOT / "packaging" / "build" / "deb").glob("musicsync_*/opt/musicsync/app/ffmpeg"))
-        if built:
-            return built[-1]
+    fetched = ROOT / "packaging" / "build" / "ffmpeg" / ("windows" if target == "windows" else "linux") / \
+        ("ffmpeg.exe" if target == "windows" else "ffmpeg")
+    if fetched.is_file():               # get_ffmpeg.py's download, with its ffmpeg-source.json
+        return fetched
     try:
         import imageio_ffmpeg
         return Path(imageio_ffmpeg.get_ffmpeg_exe())

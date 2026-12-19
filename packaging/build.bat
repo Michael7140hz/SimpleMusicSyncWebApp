@@ -18,10 +18,11 @@ if not defined PY (
 echo [1/5] Build environment (packaging\.venv-build)...
 if not exist ".venv-build\Scripts\python.exe" %PY% -m venv .venv-build || goto :fail
 set "VPY=.venv-build\Scripts\python.exe"
-"%VPY%" -m pip install --disable-pip-version-check -q -r ..\requirements.txt -r ..\requirements-convert.txt -r requirements-build.txt || goto :fail
+"%VPY%" -m pip install --disable-pip-version-check -q --require-hashes -r requirements-lock.txt || goto :fail
 
-echo [2/5] Icon and version details...
+echo [2/5] Icon, version details and FFmpeg (checked download, internet needed)...
 "%VPY%" prepare.py || goto :fail
+"%VPY%" get_ffmpeg.py windows || goto :fail
 
 echo [3/5] Building MusicSync.exe (PyInstaller)...
 "%VPY%" -m PyInstaller --noconfirm --clean --distpath dist --workpath build\pyinstaller musicsync.spec || goto :fail

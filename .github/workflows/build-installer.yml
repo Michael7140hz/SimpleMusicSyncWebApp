@@ -38,6 +38,10 @@ jobs:
         id: prep
         run: python packaging/prepare.py
 
+      # BtbN's FFmpeg build, checked against its published SHA-256 and a minimum version.
+      - name: FFmpeg
+        run: python packaging/get_ffmpeg.py windows
+
       - name: Check the tag matches VERSION in server.py
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
@@ -96,11 +100,14 @@ jobs:
       - name: Check the packages for known vulnerabilities
         run: |
           python -m pip install --disable-pip-version-check pip-audit
-          python -m pip_audit --strict --disable-pip --no-deps -r packaging/linux/requirements-lock.txt -r packaging/linux/ffmpeg-lock.txt
+          python -m pip_audit --strict --disable-pip --no-deps -r packaging/linux/requirements-lock.txt
 
       - name: Version details
         id: prep
         run: python packaging/prepare.py
+
+      - name: FFmpeg
+        run: python packaging/get_ffmpeg.py linux
 
       - name: Check the tag matches VERSION in server.py
         if: startsWith(github.ref, 'refs/tags/v')
@@ -110,15 +117,19 @@ jobs:
             exit 1
           fi
 
-      # Fetches the locked packages for Python 3.11 to 3.14 and FFmpeg, checking every hash.
+      # Fetches the locked packages for Python 3.11 to 3.14, checking every hash.
       - name: Build the .deb
         run: python packaging/linux/build_deb.py
 
       - name: Check the package installs and runs
         run: |
+          echo "Commit: $(git log -1 --format='%h %s')"
+          dpkg-deb -c packaging/Output/musicsync_*_amd64.deb | grep -E 'usr/bin/musicsync|update-helper|app/ffmpeg$'
           sudo apt-get update
           sudo apt-get install -y xvfb dbus-x11
           sudo apt-get install -y ./packaging/Output/musicsync_*_amd64.deb
+          ls -l /usr/bin/musicsync /opt/musicsync/update-helper /opt/musicsync/app/ffmpeg
+          /opt/musicsync/app/ffmpeg -hide_banner -version | head -1
           xvfb-run -a dbus-run-session -- musicsync --self-test
 
       - name: Software bill of materials (SBOM)

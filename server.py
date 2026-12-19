@@ -50,7 +50,7 @@ if sys.stdout is None:          # started with pythonw.exe (tray mode)
 if sys.stderr is None:
     sys.stderr = open(os.devnull, "w")
 
-VERSION = "1.4.0"   # also add the changes to CHANGELOG.md
+VERSION = "1.4.1"   # also add the changes to CHANGELOG.md
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("MUSICSYNC_PORT", "8765"))
 IS_WIN = os.name == "nt"
@@ -467,14 +467,18 @@ FFMPEG_PROBLEM = ""
 
 
 def find_ffmpeg():
-    """FFmpeg bundled with MusicSync.exe or the .deb, from the imageio-ffmpeg package, an ffmpeg
-    in the app folder, or on PATH."""
+    """FFmpeg bundled with MusicSync.exe or the .deb; else (running from source) an ffmpeg in the
+    app folder, which lets you use a newer FFmpeg than the package has; else the imageio-ffmpeg
+    package's; else one on PATH."""
     global FFMPEG_PROBLEM
     problems = []
     name = "ffmpeg.exe" if IS_WIN else "ffmpeg"
     for bundled in (RES_DIR / name, RES_DIR / "ffmpeg" / name):
         if (FROZEN or DEB) and bundled.is_file():     # MusicSync.exe's, or the .deb's
             return str(bundled)
+    local = APP_DIR / name
+    if local.is_file():
+        return str(local)
     try:
         import imageio_ffmpeg
         exe = imageio_ffmpeg.get_ffmpeg_exe()
@@ -485,9 +489,6 @@ def find_ffmpeg():
         problems.append("the imageio-ffmpeg package isn't installed (see converter-install.log)")
     except Exception as e:
         problems.append(f"imageio-ffmpeg failed: {e}")
-    local = APP_DIR / ("ffmpeg.exe" if IS_WIN else "ffmpeg")
-    if local.is_file():
-        return str(local)
     found = shutil.which("ffmpeg")
     if found:
         return found
@@ -512,9 +513,15 @@ class ConvertError(Exception):
     pass
 
 
+# FFmpeg works out a file's format from its contents, whatever its name, and some formats
+# (playlists, RTSP, concat lists) tell it to open other files or network addresses. Songs are
+# local files, so FFmpeg is only allowed to read local files.
+FFMPEG_INPUT = ["-protocol_whitelist", "file"]
+
+
 def _probe_audio(path: str) -> tuple[str, int]:
     """(codec name, sample rate) of the first audio stream, read from FFmpeg's description."""
-    r = subprocess.run([FFMPEG, "-hide_banner", "-i", path], capture_output=True, text=True,
+    r = subprocess.run([FFMPEG, "-hide_banner", *FFMPEG_INPUT, "-i", path], capture_output=True, text=True,
                        errors="replace", creationflags=NO_WINDOW, timeout=60)
     import re
     m = re.search(r"Audio:\s*([\w-]+)[^\n]*?(\d+)\s*Hz", r.stderr)
@@ -548,7 +555,7 @@ def converted_file(t: dict) -> Path:
         CONVERT_DIR.mkdir(parents=True, exist_ok=True)
         out = CONVERT_DIR / (stem + (".flac" if lossless else ".mp3"))
         tmp = out.with_name(out.stem + ".part" + out.suffix)
-        cmd = [FFMPEG, "-hide_banner", "-loglevel", "error", "-y", "-i", src, "-vn", "-map", "0:a:0",
+        cmd = [FFMPEG, "-hide_banner", "-loglevel", "error", "-y", *FFMPEG_INPUT, "-i", src, "-vn", "-map", "0:a:0",
                "-map_metadata", "-1"]
         if lossless:
             # FLAC tops out at 655 kHz; DSD sources get a sensible high-resolution rate.

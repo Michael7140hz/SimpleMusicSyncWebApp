@@ -6,6 +6,7 @@ turns that folder into `MusicSync-Setup-<version>.exe`).
 
 | File | What it is |
 |---|---|
+| `get_ffmpeg.py` | Downloads FFmpeg for the installer or the .deb: BtbN's static build of the newest stable series, checked against BtbN's SHA-256 and a minimum version. |
 | `prepare.py` | Makes the program icon (`build/musicsync.ico`, drawn by `musicsync_icon.py`, the same as the tray icon) and the exe's version details. |
 | `musicsync.spec` | The PyInstaller recipe. |
 | `MusicSync.iss` | The Inno Setup script for the installer. |
@@ -45,13 +46,13 @@ repo it came from (`build_info.json`), so a fork's builds check the fork.
 
 ## Build it on your own PC
 
-You need Python 3.10 or newer (3.13 recommended), and
+You need Python 3.11 or newer (3.13 recommended), and
 [Inno Setup 6](https://jrsoftware.org/isdl.php) for the installer step. Then
 double-click `packaging\build.bat`. It:
 
 1. makes a build environment in `packaging\.venv-build` and installs the
    packages and PyInstaller into it (internet needed the first time);
-2. makes the icon and version details;
+2. makes the icon and version details, and downloads FFmpeg (`get_ffmpeg.py`);
 3. builds `packaging\dist\MusicSync\` with `MusicSync.exe` and
    `MusicSync-console.exe`;
 4. checks the build: `MusicSync-console.exe --self-test` confirms the web page,
@@ -108,7 +109,6 @@ so the tray icon can use the desktop's own AppIndicator support (python3-gi).
 |---|---|
 | `linux/build_deb.py` | Builds the .deb. Run `prepare.py` first. |
 | `linux/requirements-lock.txt` | The packages, exact versions with hashes. The .deb carries their wheels for Python 3.11 to 3.14, and installing checks every hash. |
-| `linux/ffmpeg-lock.txt` | imageio-ffmpeg, which FFmpeg is taken from (as for Windows). |
 | `linux/musicsync` | The `musicsync` command (`--console`, `--no-browser`). |
 | `linux/musicsync.desktop` | The app menu entry. |
 | `linux/postinst`, `postrm`, `triggers` | Set up `/opt/musicsync/venv` from the bundled wheels when installed, again whenever the system's Python changes (a release upgrade), and remove it when uninstalled. |
@@ -119,6 +119,7 @@ To build it on Linux (internet needed, to fetch the locked packages):
     python3 -m venv .venv-build && . .venv-build/bin/activate
     pip install --require-hashes -r packaging/linux/requirements-lock.txt
     python packaging/prepare.py
+    python packaging/get_ffmpeg.py linux
     python packaging/linux/build_deb.py
     sudo apt install ./packaging/Output/musicsync_<version>_amd64.deb
 

@@ -56,20 +56,24 @@ Details of the build are in [packaging/README.md](packaging/README.md).
 
   ```
   pip install uv
-  uv pip compile requirements.txt requirements-convert.txt packaging/requirements-build.txt ^
+  uv pip compile requirements.txt packaging/requirements-build.txt ^
      --python-platform x86_64-pc-windows-msvc --python-version 3.13 ^
      --generate-hashes --no-header --annotation-style line -o packaging/requirements-lock.txt
   ```
 
   Add `--upgrade-package <name>` to move one package to its newest version.
-  The Linux .deb has its own lock files, for any Python from 3.11 up:
+  The Linux .deb has its own lock file, for any Python from 3.11 up:
 
   ```
   uv pip compile requirements.txt --python-platform x86_64-manylinux_2_28 --python-version 3.11 ^
      --generate-hashes --no-header --annotation-style line -o packaging/linux/requirements-lock.txt
-  uv pip compile requirements-convert.txt --python-platform x86_64-manylinux_2_28 --python-version 3.11 ^
-     --generate-hashes --no-header --annotation-style line -o packaging/linux/ffmpeg-lock.txt
   ```
+- **FFmpeg** isn't a Python package: `packaging/get_ffmpeg.py` downloads BtbN's
+  static build of the FFmpeg series named in its `SERIES` (with `MIN_VERSION`
+  as a floor), checking BtbN's SHA-256. When FFmpeg publishes a new series or a
+  security release (https://ffmpeg.org/download.html), check BtbN builds it,
+  then raise `SERIES`/`MIN_VERSION`. Dependabot doesn't watch FFmpeg, so look at
+  the FFmpeg news when you release.
 - **Dependabot** (`.github/dependabot.yml`) opens pull requests each week when
   a package or a GitHub Action has a new version, and at once for a security
   fix. Before merging one for a pip package, regenerate the lock file in the

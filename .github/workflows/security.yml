@@ -27,7 +27,7 @@ jobs:
           python -m pip install --disable-pip-version-check pip-audit
           python -m pip_audit --strict --disable-pip --no-deps -r packaging/requirements-lock.txt
       - name: Known vulnerabilities in the Linux package's locked packages
-        run: python -m pip_audit --strict --disable-pip --no-deps -r packaging/linux/requirements-lock.txt -r packaging/linux/ffmpeg-lock.txt
+        run: python -m pip_audit --strict --disable-pip --no-deps -r packaging/linux/requirements-lock.txt
       - name: The lock file still satisfies requirements.txt
         run: |
           python -m pip install --disable-pip-version-check --require-hashes -r packaging/requirements-lock.txt

@@ -14,6 +14,29 @@ The notes of each GitHub release, and what MusicSync shows under "What's new"
 before updating, come from that version's section below. To add notes for the
 next release, start a new `## [x.y.z] - date` section at the top.
 
+## [1.4.1] - 2026-12-18
+
+### Security
+- **FFmpeg 9.1** in the Windows installer and the Linux .deb (it was 9.0.2), a static
+  build from BtbN's FFmpeg-Builds. 9.0.2 has known CVEs fixed in 9.0.3 and 9.1, such as
+  an uninitialized memory disclosure in the TGA decoder. The build now refuses an FFmpeg
+  older than 9.1, and checks the download against its published checksum.
+- **FFmpeg only reads local files.** It works out a file's format from its contents,
+  whatever its name, and some formats (playlists, concat lists, RTSP) tell it to open
+  other files or network addresses. A song file can no longer make it reach the network.
+
+### Fixed
+- The Linux .deb build on GitHub: the `musicsync` command and the update helper weren't
+  executable when the repo was committed from Windows, so the build's check failed.
+  The build now sets their permissions itself, and stops with a clear message if a
+  Linux script gets Windows line endings.
+
+### Changed
+- The GitHub workflows use the Node.js 24 versions of their actions (no more Node.js 20
+  warnings).
+- Running from source, an `ffmpeg.exe` (or `ffmpeg`) in the app folder is now used before
+  the imageio-ffmpeg package's, so you can use a newer FFmpeg than the package has.
+
 ## [1.4.0] - 2026-12-18
 
 ### Added

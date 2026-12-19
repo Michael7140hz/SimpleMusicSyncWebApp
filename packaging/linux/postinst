@@ -7,6 +7,8 @@ set -e
 APP=/opt/musicsync
 case "$1" in
     configure|triggered)
+        # The programs must be executable, however the package was built.
+        chmod 755 /usr/bin/musicsync "$APP/update-helper" "$APP/app/ffmpeg"
         rm -rf "$APP/venv"
         /usr/bin/python3 -m venv --system-site-packages "$APP/venv"
         "$APP/venv/bin/python3" -m pip install --quiet --disable-pip-version-check --no-cache-dir \

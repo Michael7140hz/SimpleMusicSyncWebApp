@@ -1,12 +1,14 @@
 """Builds musicsync_<version>_amd64.deb for Ubuntu 24.04+, Linux Mint 22+, Pop!_OS 24.04+ and
-Debian 12+ (anything with Python 3.11 or newer). Run on Linux after packaging/prepare.py:
+Debian 12+ (anything with Python 3.11 or newer). Run on Linux after packaging/prepare.py and
+packaging/get_ffmpeg.py:
 
     python packaging/prepare.py
+    python packaging/get_ffmpeg.py linux
     python packaging/linux/build_deb.py
 
 What goes in:
   /opt/musicsync/app/          MusicSync itself (run with the system's Python 3), its web page,
-                               and FFmpeg (from the imageio-ffmpeg package, for converting)
+                               and FFmpeg (BtbN's static build, from get_ffmpeg.py, for converting)
   /opt/musicsync/wheels/       the Python packages, for every Python from 3.11 up that they
                                support, so installing needs no internet; the install checks
                                each against requirements-lock.txt's hashes
@@ -24,7 +26,6 @@ import re
 import shutil
 import subprocess
 import sys
-import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -109,18 +110,13 @@ def main() -> None:
     next_minor = f"3.{int(newest.split('.')[1]) + 1}"
     print(f"Python versions covered: {', '.join(pythons)}")
 
-    # FFmpeg, taken out of the imageio-ffmpeg package (as the Windows build does).
-    tmp = BUILD / "deb" / "ffmpeg"
-    shutil.rmtree(tmp, ignore_errors=True)
-    tmp.mkdir(parents=True)
-    if not pip_download(HERE / "ffmpeg-lock.txt", tmp, PYTHONS[0], deps=False):
-        sys.exit("Couldn't fetch imageio-ffmpeg.")
-    whl = next(tmp.glob("imageio_ffmpeg-*.whl"))
-    with zipfile.ZipFile(whl) as z:
-        member = next(n for n in z.namelist() if re.search(r"binaries/ffmpeg-linux[^/]*$", n))
-        (app / "ffmpeg").write_bytes(z.read(member))
-    (app / "ffmpeg").chmod(0o755)
-    print(f"FFmpeg: {member}")
+    # FFmpeg: the checked build that packaging/get_ffmpeg.py fetched (the same as for Windows).
+    ffmpeg = BUILD / "ffmpeg" / "linux" / "ffmpeg"
+    if not ffmpeg.is_file():
+        sys.exit("FFmpeg is missing: run python packaging/get_ffmpeg.py linux first.")
+    shutil.copy2(ffmpeg, app / "ffmpeg")
+    source = json.loads((ffmpeg.parent / "ffmpeg-source.json").read_text(encoding="utf-8"))
+    print(f"FFmpeg {source['version']} from {source['archive']}")
 
     # The command, the updater, the menu entry, icons, polkit's wording, licence notes.
     (stage / "usr" / "bin").mkdir(parents=True)
@@ -162,7 +158,7 @@ def main() -> None:
         "MusicSync is licensed under the GNU General Public License version 3 (see\n"
         "/opt/musicsync/app/LICENSE or /usr/share/common-licenses/GPL-3).\n\n"
         "It includes FFmpeg (/opt/musicsync/app/ffmpeg), licensed under the GNU GPL version 3,\n"
-        "from the imageio-ffmpeg package (https://github.com/imageio/imageio-ffmpeg), and the\n"
+        "a static build from https://github.com/BtbN/FFmpeg-Builds (which links its sources), and the\n"
         "Python packages in /opt/musicsync/wheels under their own licences (listed in the\n"
         "release's SBOM, musicsync-<version>-linux.sbom.cdx.json).\n", encoding="utf-8")
 
