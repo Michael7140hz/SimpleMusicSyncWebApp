@@ -83,6 +83,11 @@ Details of the build are in [packaging/README.md](packaging/README.md).
   and every Monday. It fails when a locked package has a known vulnerability;
   CodeQL's findings are under the repo's Security tab. The installer build runs
   `pip-audit` too and stops rather than ship a known-vulnerable package.
+- **Known exceptions.** `pip-audit` skips CVE-2026-137940 (`--ignore-vuln` in both
+  workflows): a crash in Pillow's `ImageMath`, which MusicSync never uses, with no
+  fixed Pillow released yet (December 2026). When Dependabot offers the fixed Pillow,
+  merge it, regenerate both lock files (above) and delete the `--ignore-vuln` parts.
+  Add an exception only for a CVE in code MusicSync doesn't use, with a note why.
 - `sbom.cdx.json` at the top of the repo describes the current version: what's
   bundled, with versions, licences and sources. Regenerate it after changing
   dependencies: `python packaging/make_sbom.py` (in an environment with the
